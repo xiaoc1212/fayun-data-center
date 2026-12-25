@@ -26,6 +26,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 try:
@@ -37,11 +38,12 @@ import runtime_env
 
 runtime_env.add_libs_path()
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-ACCOUNTS_FILE = os.path.join(BASE_DIR, "accounts.json")
-PROFILES_DIR = os.path.join(BASE_DIR, "profiles")
-LOG_FILE = os.path.join(BASE_DIR, "hengan_accounts.log")
-LOCK_FILE = os.path.join(BASE_DIR, ".accounts.lock")
+BASE_DIR = runtime_env.BASE_DIR
+DATA_DIR = runtime_env.DATA_DIR
+ACCOUNTS_FILE = os.path.join(DATA_DIR, "accounts.json")
+PROFILES_DIR = runtime_env.PROFILES_DIR
+LOG_FILE = os.path.join(runtime_env.CACHE_DIR, "hengan_accounts.log")
+LOCK_FILE = os.path.join(runtime_env.CACHE_DIR, ".accounts.lock")
 
 DISPATCH_URL = "https://hkf.hengan.com/hadc-tenant/transport/dispatch/"
 API_PAGE = "https://hkf.hengan.com/api/tms/dispatch/getDispatchPage"
@@ -51,11 +53,20 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
 
 CHROME_CANDIDATES = [
-    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
     r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
     r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+    r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+    r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
 ]
+
+DEFAULT_BASE_ACCOUNTS = [
+    {"key": "shandong", "name": "山东基地", "port": 9336},
+    {"key": "shangyu", "name": "上虞基地", "port": 9337},
+    {"key": "wuhu", "name": "芜湖基地", "port": 9338},
+]
+
+_LOGIN_LOCK = threading.Lock()
+_LOGIN = {}  # key -> {"state": waiting/ok/failed, "message": ...}
 
 LS_PREFIX = "wms-prod_"
 
@@ -83,12 +94,109 @@ def find_chrome():
 
 
 def load_accounts():
-    if not os.path.isfile(ACCOUNTS_FILE):
-        return {"accounts": []}
-    with open(ACCOUNTS_FILE, "r", encoding="utf-8") as f:
-        data = json.load(f)
+    data = {"accounts": []}
+    if os.path.isfile(ACCOUNTS_FILE):
+        try:
+            with open(ACCOUNTS_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f) or {"accounts": []}
+        except Exception:
+            data = {"accounts": []}
     data.setdefault("accounts", [])
+    by_key = {a.get("key"): a for a in data["accounts"] if isinstance(a, dict)}
+    for spec in DEFAULT_BASE_ACCOUNTS:
+        if spec["key"] not in by_key:
+            data["accounts"].append({
+                "key": spec["key"], "name": spec["name"], "port": spec["port"],
+                "profileDir": os.path.join(PROFILES_DIR, "hengan-" + spec["key"]),
+                "note": "", "status": "nologin", "lastMsg": "尚未登录",
+            })
+        else:
+            acc = by_key[spec["key"]]
+            acc.setdefault("port", spec["port"])
+            if not acc.get("profileDir"):
+                acc["profileDir"] = os.path.join(PROFILES_DIR, "hengan-" + spec["key"])
     return data
+
+
+def public_accounts():
+    """返回不含 token 的安全状态列表，供操作台账号管理界面展示。"""
+    data = load_accounts()
+    out = []
+    for a in data.get("accounts") or []:
+        k = a.get("key") or ""
+        lg = dict(_LOGIN.get(k) or {})
+        exp = parse_expire(a.get("expireAt"))
+        left_days = round((exp - datetime.datetime.now()).total_seconds() / 86400.0, 2) if exp else None
+        out.append({
+            "key": k, "name": a.get("name") or k,
+            "status": a.get("status") or ("online" if a.get("token") else "nologin"),
+            "userName": a.get("userName") or "",
+            "tenantName": a.get("tenantName") or "",
+            "expireAt": a.get("expireAt") or "",
+            "leftDays": left_days,
+            "lastOkAt": a.get("lastOkAt") or "",
+            "lastCheckAt": a.get("lastCheckAt") or "",
+            "lastMsg": a.get("lastMsg") or "",
+            "hasToken": bool(a.get("token")),
+            "loginState": lg.get("state") or "",
+            "loginMessage": lg.get("message") or "",
+        })
+    return out
+
+
+def start_login(key, log_fn=lambda m: None, timeout=600):
+    """非阻塞打开独立 Edge/Chrome 窗口供人工登录恒安基地账号，登录进入派车单后自动保存会话并关窗。"""
+    data = load_accounts()
+    acc = find_acc(data, key)
+    if not acc:
+        raise RuntimeError("没有这个恒安基地账号：%s" % key)
+    k = acc["key"]
+    with _LOGIN_LOCK:
+        if (_LOGIN.get(k) or {}).get("state") == "waiting":
+            return "%s的登录窗口已经打开，请在窗口里完成登录" % acc["name"]
+        _LOGIN[k] = {"state": "waiting", "message": "请在弹出的窗口里登录恒安【%s】账号（含图形验证码）" % acc["name"]}
+
+    def _worker():
+        port = int(acc.get("port") or 9336)
+        profile_dir = acc.get("profileDir") or os.path.join(PROFILES_DIR, "hengan-" + k)
+        try:
+            if not chrome_alive(port):
+                launch_chrome(profile_dir, port, DISPATCH_URL, headless=False)
+            deadline = time.time() + int(timeout or 600)
+            while time.time() < deadline:
+                if not chrome_alive(port):
+                    _LOGIN[k] = {"state": "failed", "message": "登录窗口已关闭，未检测到有效登录"}
+                    log_fn("hengan login %s: failed window closed" % k)
+                    return
+                cred = read_cred_from_port(port)
+                if cred and cred.get("token") and cred.get("userInfo"):
+                    latest = load_accounts()
+                    target = find_acc(latest, k)
+                    if target and apply_cred(target, cred):
+                        target["status"] = "online"
+                        target["lastOkAt"] = now_str()
+                        target["lastCheckAt"] = now_str()
+                        target["lastMsg"] = "登录成功"
+                        r = check_account(target)
+                        save_accounts(latest)
+                        try:
+                            c = CDP(http_json("http://127.0.0.1:%d/json/version" % port, timeout=3)["webSocketDebuggerUrl"])
+                            c.send("Browser.close")
+                            c.close()
+                        except Exception:
+                            pass
+                        _LOGIN[k] = {"state": "ok", "message": "登录成功（%s）" % (target.get("userName") or target["name"])}
+                        log_fn("hengan login %s: ok %s" % (k, r.get("msg")))
+                        return
+                time.sleep(2.0)
+            _LOGIN[k] = {"state": "failed", "message": "等待登录超时（10 分钟），请重新点击登录"}
+            log_fn("hengan login %s: timeout" % k)
+        except Exception as exc:
+            _LOGIN[k] = {"state": "failed", "message": "登录失败：%s" % exc}
+            log_fn("hengan login %s error: %s" % (k, exc))
+
+    threading.Thread(target=_worker, name="HenganLogin-" + k, daemon=True).start()
+    return _LOGIN[k]["message"]
 
 
 def save_accounts(data):

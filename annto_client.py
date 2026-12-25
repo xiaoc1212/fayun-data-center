@@ -25,9 +25,10 @@ except Exception as _exc:  # pragma: no cover
     requests = None
     _REQ_IMPORT_ERR = _exc
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-CACHE_DIR = os.path.join(BASE_DIR, ".cache")
-COOKIES_PATH = os.path.join(BASE_DIR, "cookies.json")
+BASE_DIR = runtime_env.BASE_DIR
+DATA_DIR = runtime_env.DATA_DIR
+CACHE_DIR = runtime_env.CACHE_DIR
+COOKIES_PATH = os.path.join(DATA_DIR, "cookies.json")
 
 API_URL = "https://anapi.annto.com/api-antms/query/dispatch/queryByPage"
 # 发车单「商品维度」明细（同发车单详情页同一接口）：返回该派车单下每个商品行，
@@ -41,10 +42,19 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
       "(KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36")
 
 # 安得账号池：每个账号一个独立 Cookie 文件 + 负责的承运商编码列表（多账号查询时按承运商分开取数，互不覆盖凭据）
-# refresh: "ego" 通过 ego lite 已登录页面读 Cookie；"chrome-cdp" 从独立 Chrome 窗口（独立配置目录）读 Cookie
+# refresh: "edge-cdp" / "chrome-cdp" 使用各自独立的 Edge/Chrome 目录登录和刷新，跨电脑不依赖 ego；仍兼容 "ego"
+PROFILES_DIR = runtime_env.PROFILES_DIR
+
 DEFAULT_ACCOUNT_SPECS = [
-    {"id": "main", "name": "青岛青佳物流", "cookiesFile": "cookies.json", "carriers": [CARRIER_CODE],
-     "enabled": True, "refresh": "ego", "browserProfile": "", "browserPort": 9333},
+    {"id": "main", "name": "青佳", "cookiesFile": "cookies.json", "carriers": [CARRIER_CODE],
+     "enabled": True, "refresh": "edge-cdp", "browserProfile": os.path.join("profiles", "annto-main"),
+     "browserPort": 9331, "sites": [], "destCities": []},
+    {"id": "zhilian", "name": "智链", "cookiesFile": "cookies.b.json",
+     "carriers": ["HC2201855847", "HC24113552"],
+     "enabled": True, "refresh": "edge-cdp", "browserProfile": os.path.join("profiles", "annto-zhilian"),
+     "browserPort": 9332, "sites": ["无锡基干中心"],
+     "destCities": ["武汉市", "仙桃市", "潜江市", "天门市", "孝感市", "鄂州市", "咸宁市", "黄冈市",
+                    "黄石市", "徐州市", "宿迁市", "盐城市", "淮安市", "连云港市", "扬州市", "泰州市"]},
 ]
 
 
@@ -83,12 +93,18 @@ def normalize_account_specs(specs):
             continue
         seen.add(aid)
         refresh = str(sp.get("refresh") or "").strip().lower()
-        if refresh not in ("ego", "chrome-cdp"):
-            refresh = "ego" if aid == "main" else "chrome-cdp"
+        if refresh not in ("ego", "chrome-cdp", "edge-cdp"):
+            refresh = "edge-cdp"
+        default_port = 9331 if aid == "main" else (9332 if aid == "zhilian" else 9333 + len(out))
         try:
-            port = int(sp.get("browserPort") or 9333)
+            port = int(sp.get("browserPort") or default_port)
         except Exception:
-            port = 9333
+            port = default_port
+        prof = str(sp.get("browserProfile") or "").strip()
+        if not prof:
+            prof = os.path.join(PROFILES_DIR, "annto-%s" % aid)
+        elif not os.path.isabs(prof):
+            prof = os.path.join(DATA_DIR, prof)
         out.append({
             "id": aid,
             "name": str(sp.get("name") or aid).strip(),
@@ -96,7 +112,7 @@ def normalize_account_specs(specs):
             "carriers": normalize_carriers(sp.get("carriers")),
             "enabled": bool(sp.get("enabled", True)),
             "refresh": refresh,
-            "browserProfile": str(sp.get("browserProfile") or "").strip(),
+            "browserProfile": prof,
             "browserPort": port,
             # 账号级数据范围（空 = 不过滤）：
             #   sites      - 只取这些服务平台（如 无锡基干中心）
@@ -539,7 +555,7 @@ CDP_SKIP_ARGS = ["--no-first-run", "--no-default-browser-check", "--remote-allow
 
 
 def find_chrome():
-    """定位本机 Chrome（找不到时退回 Edge）。"""
+    """定位本机 Edge / Chrome（优先 Edge，Windows 开箱即有，不依赖 ego）。"""
     cands = []
     env = os.environ.get("CHROME_PATH")
     if env:
@@ -547,19 +563,32 @@ def find_chrome():
     pf = os.environ.get("ProgramFiles") or r"C:/Program Files"
     pf86 = os.environ.get("ProgramFiles(x86)") or r"C:/Program Files (x86)"
     local = os.environ.get("LOCALAPPDATA") or ""
+    cands.append(os.path.join(pf86, "Microsoft", "Edge", "Application", "msedge.exe"))
+    cands.append(os.path.join(pf, "Microsoft", "Edge", "Application", "msedge.exe"))
     cands.append(os.path.join(pf, "Google", "Chrome", "Application", "chrome.exe"))
     cands.append(os.path.join(pf86, "Google", "Chrome", "Application", "chrome.exe"))
     if local:
         cands.append(os.path.join(local, "Google", "Chrome", "Application", "chrome.exe"))
-    cands.append(os.path.join(pf, "Microsoft", "Edge", "Application", "msedge.exe"))
-    cands.append(os.path.join(pf86, "Microsoft", "Edge", "Application", "msedge.exe"))
     for c in cands:
         try:
             if c and os.path.exists(c):
                 return c
         except Exception:
             continue
-    return None
+    return shutil.which("msedge.exe") or shutil.which("chrome.exe")
+
+
+def _close_cdp_browser(port):
+    try:
+        import websocket
+        r = requests.get("http://127.0.0.1:%d/json/version" % int(port), timeout=3)
+        ws_url = (r.json() or {}).get("webSocketDebuggerUrl")
+        if ws_url:
+            ws = websocket.create_connection(ws_url, timeout=5, suppress_origin=True)
+            ws.send(json.dumps({"id": 1, "method": "Browser.close", "params": {}}))
+            ws.close()
+    except Exception:
+        pass
 
 
 def _cdp_alive(port, timeout=2):
@@ -707,6 +736,8 @@ class AnntoAccountPool:
         self._cp_owner = {}
         self._status = {}
         self._errors = []
+        self._last_results = []
+        self._login = {}
         self.accounts = []
         self.reload(specs)
 
@@ -716,7 +747,7 @@ class AnntoAccountPool:
         for sp in sps:
             path = sp["cookiesFile"]
             if not os.path.isabs(path):
-                path = os.path.join(BASE_DIR, path)
+                path = os.path.join(DATA_DIR, path)
             cli = AnntoClient(cookies_path=path, carriers=sp["carriers"],
                               account_id=sp["id"], account_name=sp["name"],
                               sites=sp.get("sites"), dest_cities=sp.get("destCities"))
@@ -750,11 +781,20 @@ class AnntoAccountPool:
         with self._lock:
             return list(self._errors)
 
+    def last_results(self):
+        with self._lock:
+            return [dict(x) for x in self._last_results]
+
+    def login_statuses(self):
+        with self._lock:
+            return {k: dict(v) for k, v in self._login.items()}
+
     # ---------- 查询 ----------
     def query_by_page(self, start_dt, end_dt, page_size=100, max_pages=200, extra_param=None):
         merged = []
         seen = set()
         errors = []
+        results = []
         accs = self.enabled_accounts()
         primary = self.primary()
         for acc in accs:
@@ -763,12 +803,24 @@ class AnntoAccountPool:
                 rows = cli.query_by_page(start_dt, end_dt, page_size=page_size, max_pages=max_pages,
                                          extra_param=extra_param)
             except AnntoError as exc:
-                errors.append("%s：%s" % (acc["name"], exc))
+                msg = str(exc)
+                errors.append("%s：%s" % (acc["name"], msg))
+                results.append({"id": acc["id"], "name": acc["name"], "ok": False, "count": 0,
+                                "needLogin": bool(exc.need_login), "message": msg})
+                with self._lock:
+                    self._status[acc["id"]] = {"ok": False, "message": msg,
+                                               "checkedAt": time.strftime("%Y-%m-%d %H:%M:%S")}
                 if primary is not None and acc["id"] == primary["id"]:
                     with self._lock:
                         self._errors = errors
+                        self._last_results = results
                     raise
                 continue
+            results.append({"id": acc["id"], "name": acc["name"], "ok": True,
+                            "count": len(rows or []), "needLogin": False, "message": ""})
+            with self._lock:
+                self._status[acc["id"]] = {"ok": True, "message": "凭据有效",
+                                           "checkedAt": time.strftime("%Y-%m-%d %H:%M:%S")}
             for r in rows or []:
                 rid = r.get("id") or r.get("dispatchNo")
                 cp = str(r.get("dispatchNo") or "").strip()
@@ -789,6 +841,7 @@ class AnntoAccountPool:
                         self._cp_owner.pop(k, None)
         with self._lock:
             self._errors = errors
+            self._last_results = results
         return merged
 
     def query_items(self, dispatch_no, timeout=30):
@@ -849,6 +902,7 @@ class AnntoAccountPool:
             cs = acc["client"].cookie_summary()
             with self._lock:
                 st = dict(self._status.get(acc["id"]) or {})
+                lg = dict(self._login.get(acc["id"]) or {})
             out.append({
                 "id": acc["id"], "name": acc["name"], "carriers": list(acc["carriers"]),
                 "sites": list(acc.get("sites") or []), "destCities": list(acc.get("destCities") or []),
@@ -858,14 +912,76 @@ class AnntoAccountPool:
                 "earliestExpiresAt": cs.get("earliestExpiresAt") or "",
                 "earliestExpiresInSec": cs.get("earliestExpiresInSec", -1),
                 "ok": st.get("ok"), "message": st.get("message") or "", "checkedAt": st.get("checkedAt") or "",
+                "loginState": lg.get("state") or "", "loginMessage": lg.get("message") or "",
             })
         return out
+
+    def probe_account(self, aid):
+        acc = self.get_account(aid)
+        if not acc:
+            return {"ok": False, "message": "未找到账号：%s" % aid}
+        try:
+            ok, msg = acc["client"].probe()
+        except Exception as exc:
+            ok, msg = False, str(exc)
+        with self._lock:
+            self._status[acc["id"]] = {"ok": bool(ok), "message": msg or "",
+                                       "checkedAt": time.strftime("%Y-%m-%d %H:%M:%S")}
+        return {"ok": bool(ok), "id": acc["id"], "name": acc["name"], "message": msg or ""}
+
+    def start_login(self, aid, log=lambda m: None, timeout=600):
+        """打开各自独立的 Edge/Chrome 窗口供人工登录安得账号，登录完成后自动捕获 Cookie、校验并关窗。"""
+        acc = self.get_account(aid)
+        if not acc:
+            raise AnntoError("未找到安得账号：%s" % aid)
+        with self._lock:
+            if (self._login.get(aid) or {}).get("state") == "waiting":
+                return "%s的登录窗口已打开，请在窗口里完成登录" % acc["name"]
+            self._login[aid] = {"state": "waiting", "message": "请在弹出的窗口里登录安得【%s】账号" % acc["name"]}
+
+        def _worker():
+            port = int(acc.get("browserPort") or (9331 if aid == "main" else 9332))
+            prof = acc.get("browserProfile") or os.path.join(PROFILES_DIR, "annto-%s" % aid)
+            cli = acc["client"]
+            try:
+                if not ensure_cdp_browser(prof, port=port, url=PAGE_URL, wait=25):
+                    raise AnntoError("未能在端口 %d 拉起独立 Edge/Chrome 窗口" % port)
+                deadline = time.time() + int(timeout or 600)
+                while time.time() < deadline:
+                    if not _cdp_alive(port, timeout=1.5):
+                        with self._lock:
+                            self._login[aid] = {"state": "failed", "message": "登录窗口已关闭，未检测到有效登录"}
+                        log("annto login %s: failed window closed" % aid)
+                        return
+                    res = read_cookies_via_cdp(port=port, reload_page=False, timeout=12)
+                    if res.get("ok") and res.get("cookies"):
+                        cli.save(res["cookies"], source="edge-cdp")
+                        ok, msg = cli.probe()
+                        if ok:
+                            with self._lock:
+                                self._status[aid] = {"ok": True, "message": "凭据有效",
+                                                     "checkedAt": time.strftime("%Y-%m-%d %H:%M:%S")}
+                                self._login[aid] = {"state": "ok", "message": "登录成功"}
+                            _close_cdp_browser(port)
+                            log("annto login %s: ok" % aid)
+                            return
+                    time.sleep(2.0)
+                with self._lock:
+                    self._login[aid] = {"state": "failed", "message": "等待登录超时（10 分钟），请重新点击登录"}
+                log("annto login %s: timeout" % aid)
+            except Exception as exc:
+                with self._lock:
+                    self._login[aid] = {"state": "failed", "message": "登录失败：%s" % exc}
+                log("annto login %s error: %s" % (aid, exc))
+
+        threading.Thread(target=_worker, name="AnntoLogin-" + aid, daemon=True).start()
+        return self._login[aid]["message"]
 
     def _refresh_one(self, acc):
         cli = acc["client"]
         try:
-            if acc["refresh"] == "chrome-cdp":
-                res = refresh_cookies_via_cdp(cli, port=acc.get("browserPort") or 9333,
+            if acc["refresh"] in ("chrome-cdp", "edge-cdp"):
+                res = refresh_cookies_via_cdp(cli, port=acc.get("browserPort") or 9331,
                                               profile_dir=acc.get("browserProfile") or "")
             else:
                 res = refresh_cookies_via_ego(cli)

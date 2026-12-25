@@ -29,14 +29,15 @@ import runtime_env
 
 runtime_env.add_libs_path()
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = runtime_env.BASE_DIR
+DATA_DIR = runtime_env.DATA_DIR
 OUTPUT_DIR = os.path.dirname(BASE_DIR)
-CACHE_DIR = os.path.join(BASE_DIR, ".cache")
+CACHE_DIR = runtime_env.CACHE_DIR
 STATE_PATH = os.path.join(CACHE_DIR, "last_state.json")
 HISTORY_PATH = os.path.join(CACHE_DIR, "sent_history.json")
 HISTORY_LOCK = threading.Lock()
 SEND_LOCK = threading.Lock()
-CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
+CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
 LOG_PATH = os.path.join(CACHE_DIR, "service.log")
 INDEX_PATH = os.path.join(BASE_DIR, "index.html")
 ANTO_ITEMS_PATH = os.path.join(CACHE_DIR, "anto_items.json")
@@ -48,7 +49,9 @@ if BASE_DIR not in sys.path:
 
 from annto_client import (AnntoClient, AnntoError, refresh_cookies_via_ego, find_ego,
                           AnntoAccountPool, DEFAULT_ACCOUNT_SPECS, normalize_account_specs)
-from wecom_bot import (WeComService, WeComError, webhook_send_markdown, webhook_send_file, webhook_key)
+from wecom_bot import (WeComService, WeComError, WeComTimeoutError,
+                       webhook_send_markdown, webhook_send_file, webhook_key)
+from ledger_db import LedgerDB, LedgerCorruptError
 
 try:  # Excel 导出（需要 openpyxl，见 requirements.txt）
     from openpyxl import Workbook
@@ -70,6 +73,14 @@ except Exception as _hg_exc:  # 模块缺失时安得功能照常运行
     HENGAN_CONSOLE = None
     _HENGAN_IMPORT_ERR = str(_hg_exc)
 
+# 全新十屏工作台独立接口模块（/api/v2/*）
+try:
+    import workbench_api as WORKBENCH_API
+    _WORKBENCH_IMPORT_ERR = ""
+except Exception as _wb_exc:
+    WORKBENCH_API = None
+    _WORKBENCH_IMPORT_ERR = str(_wb_exc)
+
 # 康佳 / 新飞：同一平台的两个账号，目前只展示，不发送
 try:
     import konka_console as KONKA_CONSOLE
@@ -80,7 +91,26 @@ except Exception as _kk_exc:
 CARRIER_CODE = "HC000870"
 EXPORT_DIR = os.path.join(CACHE_DIR, "exports")
 META_PATH = os.path.join(CACHE_DIR, "meta.json")
+CONSOLE_STATE_PATH = os.path.join(CACHE_DIR, "console_state.json")
 DEFAULT_LOCAL_EXPORT_DIR = runtime_env.EXPORT_DIR
+
+LEDGER = LedgerDB(CACHE_DIR)
+if HENGAN_CONSOLE is not None and hasattr(HENGAN_CONSOLE, "set_ledger"):
+    HENGAN_CONSOLE.set_ledger(LEDGER)
+
+
+def _ledger_mirrors():
+    mirrors = [("annto", HISTORY_PATH, "vehicles")]
+    if HENGAN_CONSOLE is not None and getattr(HENGAN_CONSOLE, "HISTORY_PATH", None):
+        mirrors.append(("hengan", HENGAN_CONSOLE.HISTORY_PATH, "rows"))
+    return mirrors
+
+
+def _is_timeout_error(exc):
+    if isinstance(exc, (WeComTimeoutError, TimeoutError)):
+        return True
+    s = str(exc or "").lower()
+    return ("timeout" in s) or ("timed out" in s) or ("超时" in s)
 
 STATUS_MAP = {"10": "待到车", "20": "待装车", "40": "在途", "50": "抵达", "60": "待签收", "100": "完成"}
 STATUS_ORDER = ["待到车", "待装车", "在途", "抵达", "待签收", "完成"]
@@ -573,78 +603,10 @@ def reset_account_pool():
 ANNTO = AnntoAccountPool(CONFIG.get("accounts"))
 
 
-def clean(value):
-    return "" if value is None else str(value).strip()
-
-
-def date_part(dt):
-    dt = clean(dt)
-    return dt[:10] if len(dt) >= 10 else dt
-
-
-def minute_part(dt):
-    """日期 + 时分（精确到分钟）：用于「日期」列展示司机最终生成在途（发车）的时间。"""
-    dt = clean(dt).replace("T", " ")
-    if len(dt) >= 16:
-        return dt[:16]
-    return dt[:10] if len(dt) >= 10 else dt
-
-
-def latest_stamp_text(value):
-    """同一车有多个 CP 时间时只取最后一次（最新）的时间文本（兼容旧的「、」连接格式）。"""
-    parts = [p.strip() for p in re.split(r"[、,，;；]+", str(value or "")) if p.strip()]
-    return max(parts) if parts else ""
-
-
-def uniq_join(values, sep):
-    out = []
-    for v in values:
-        v = clean(v)
-        if v and v not in out:
-            out.append(v)
-    return sep.join(out)
-
-
-def fmt_num(value, nd):
-    try:
-        f = float(value or 0)
-    except Exception:
-        return ""
-    if nd == 0:
-        return str(int(round(f)))
-    s = ("%." + str(nd) + "f") % f
-    s = s.rstrip("0").rstrip(".")
-    return "0" if s in ("", "-0") else s
-
-
-def fmt_int(n):
-    try:
-        return "{:,}".format(int(round(float(n or 0))))
-    except Exception:
-        return str(n)
-
-
-def fmt_vol(v):
-    s = fmt_num(v, 4)
-    try:
-        ip, _, dp = s.partition(".")
-        ip = "{:,}".format(int(ip or 0))
-        return ip + ("." + dp if dp else "")
-    except Exception:
-        return s
-
-
-def split_wh_names(value):
-    """把安得 whNames（逗号拼接的仓库名）或列表整理成去重后的仓库名列表（保持出现顺序）。"""
-    if isinstance(value, (list, tuple)):
-        parts = [clean(x) for x in value]
-    else:
-        parts = [clean(x) for x in re.split(r"[,，;；、]+", str(value or ""))]
-    out = []
-    for p in parts:
-        if p and p not in out:
-            out.append(p)
-    return out
+from format_utils import (
+    clean, date_part, minute_part, latest_stamp_text, uniq_join,
+    fmt_num, fmt_int, fmt_vol, split_wh_names,
+)
 
 
 # ---------------- 安得商品维度明细：按品类拆方数/台数 + 各仓方数（v3.35） ----------------
@@ -711,398 +673,17 @@ def _anto_items_save(data):
             log("save anto items cache failed: %s" % exc)
 
 
-def _norm_addr(a):
-    """收货地址归一化：去空白与「中国」前缀，避免同一地址两种写法被拆成两组。"""
-    s = re.sub(r"\s+", "", clean(a))
-    if s.startswith("中华人民共和国"):
-        s = s[len("中华人民共和国"):]
-    elif s.startswith("中国"):
-        s = s[2:]
-    return s
-
-
-def simplify_receiver_name(nm):
-    """客户长名简化：去掉「股份有限公司 / 有限责任公司 / 有限公司」等后缀。"""
-    s = clean(nm)
-    for suf in ("股份有限公司", "有限责任公司", "有限公司"):
-        if s.endswith(suf) and len(s) > len(suf):
-            return s[:-len(suf)]
-    return s
-
-
-def short_delivery_addr(addr):
-    """多客户共用的送货地：地址取最后一个「街道/镇」之后的简称（如 北宫街殷大路美的物流园）。"""
-    s = _norm_addr(addr)
-    m = None
-    for mm in re.finditer(r"(街道|镇|乡|苏木)", s):
-        m = mm
-    if m and m.end() < len(s):
-        return s[m.end():]
-    return s
-
-
-_PROVINCE_RE = re.compile(
-    r"(北京市|天津市|上海市|重庆市|河北省|山西省|辽宁省|吉林省|黑龙江省|江苏省|浙江省|安徽省|福建省|江西省|山东省|河南省|湖北省|湖南省|广东省|海南省|四川省|贵州省|云南省|陕西省|甘肃省|青海省|台湾省|"
-    r"内蒙古自治区|广西壮族自治区|西藏自治区|宁夏回族自治区|新疆维吾尔自治区)")
-_DIRECT_CITIES = ("北京", "天津", "上海", "重庆")
-
-
-def delivery_city(addr):
-    """送货地址「省后面的城市」：如 中国江西省宜春市高安市… → 宜春；直辖市取市名（北京/上海…）；自治区取地级市。"""
-    s = _norm_addr(addr)
-    if not s:
-        return ""
-    # v3.70：地址用斜杠分隔省市区的写法（浙江省/杭州市/钱塘区/…）先去掉分隔符，否则取不到城市 → 简称为空
-    s = re.sub(r"[/\\|]+", "", s)
-    m = _PROVINCE_RE.search(s)
-    if m:
-        pv = m.group(1)
-        core = pv.rstrip("省市")
-        if core in _DIRECT_CITIES:
-            return core
-        tail = s[m.end():]
-        tail = re.sub(r"^(省直辖县级行政区划|自治区直辖县级行政区划|直辖县级行政区划|市辖区)", "", tail)
-        mm = re.match(r"([\u4e00-\u9fa5]{2,8}?)(市|地区|自治州|盟|县|区|旗)", tail)
-        if mm:
-            nm = mm.group(1)
-            # v3.70：自治州取民族名前的简称（黔西南布依族苗族自治州 → 黔西南；恩施土家族苗族自治州 → 恩施）
-            if mm.group(2) == "自治州":
-                short = re.sub(r"(?:布依|苗|土家|朝鲜|傣|彝|藏|羌|哈尼|壮|回|蒙古|白|傈僳|景颇|侗|黎|瑶|畲|水|仡佬|满|锡伯|哈萨克|柯尔克孜|拉祜|佤|纳西|布朗|普米|怒|独龙|基诺|德昂|阿昌|保安|东乡|裕固|撒拉|土|达斡尔|鄂温克|鄂伦春|赫哲|门巴|珞巴|高山)族.*$", "", nm)
-                return short or nm
-            return nm
-        mm = re.match(r"([\u4e00-\u9fa5]{2,4})", tail)
-        return mm.group(1) if mm else ""
-    # 无省名：按开头的「XX市 / XX地区 / XX自治州 / XX盟」兜底
-    mm = re.match(r"([\u4e00-\u9fa5]{2,8}?)(市|地区|自治州|盟)", s)
-    return mm.group(1) if mm else ""
-
-
-def _norm_dest_text(s):
-    """送货地址用于匹配简称的归一化：去空白、统一括号/逗号/冒号、截掉「临仓…」补充说明。"""
-    s = re.sub(r"\s+", "", clean(s))
-    for a, b in (("（", "("), ("）", ")"), ("，", ","), ("；", ";"), ("：", ":")):
-        s = s.replace(a, b)
-    s = re.split(r"临仓", s)[0]
-    return s
-
-
-# v3.58：送货仓库的公司内部简称（群消息体积行前缀，如「苏州大库 空调 153方」）。
-# 每条规则：(简称, 城市, 必须全部命中的关键词, 任一命中的关键词, 排除关键词)，按顺序匹配，先具体后通用。
-# 「重庆基地（重庆空调）」「武汉基地（武汉空调）」的 20 个收货仓库按业务提供的对照表逐条落到系统地址特征上。
-DEST_SHORTNAME_RULES = [
-    # —— 重庆基地（重庆空调）发货仓 ——
-    {"name": "苏州电商", "city": "苏州", "all": ("支塘镇",), "any": ("电商",)},
-    {"name": "苏州大库", "city": "苏州", "all": ("支塘镇",), "any": ("宥望", "人和路10号")},
-    {"name": "苏州苏宁", "city": "苏州", "any": ("唯亭", "312国道")},
-    {"name": "苏州京东", "city": "苏州", "any": ("长江大道191号", "苏宁园区")},
-    {"name": "苏州京配", "city": "苏州", "any": ("长江大道203号",)},
-    {"name": "苏州五星", "city": "苏州", "all": ("辛庄镇",), "any": ("新浜村", "富丽路")},
-    {"name": "南通五星", "city": "南通", "all": ("金霞路123号",), "any": ("安博", "高新区物流园")},
-    {"name": "南通菜鸟", "city": "南通", "any": ("金霞路123号",)},
-    {"name": "南通京东", "city": "南通", "any": ("五台山路99号", "平高申马")},
-    {"name": "无锡京东", "city": "无锡", "any": ("长江东路2号",)},
-    {"name": "无锡五星", "city": "无锡", "any": ("东北塘", "芙蓉四路")},
-    {"name": "无锡苏宁", "city": "无锡", "any": ("江南南路50号",)},
-    # —— 武汉基地（武汉空调）发货仓 ——
-    {"name": "南宁大库", "city": "南宁", "any": ("平安现代工业产业园", "标准厂房A-1", "标准厂房A1")},
-    {"name": "南宁菜鸟", "city": "南宁", "all": ("永安路169号",), "any": ("A3", "菜鸟")},
-    {"name": "南宁苏宁", "city": "南宁", "any": ("永安路169号",)},
-    {"name": "南宁天猫", "city": "南宁", "any": ("夸特纳斯", "5号路西侧")},
-    {"name": "南宁五星", "city": "南宁", "any": ("易商南宁", "海德路", "华安路", "玉洞街道")},
-    {"name": "南宁京东", "city": "南宁", "any": ("万硕", "金陵镇")},
-    {"name": "柳州大库", "city": "柳州", "any": ("穿山镇", "恒业路12号")},
-    {"name": "柳州京东", "city": "柳州", "any": ("长乐物流园", "兴柳路99号", "进德镇", "成团镇")},
-]
-
-# v3.60：甘肃/济南/青岛/武汉/徐州 五个冰洗营销中心的 65 条收货仓简称（业务对照表）。
-# 同义口头称呼：大库=中心仓、电商=菜鸟（日日顺菜鸟即客户之前的天猫电商，沿用「电商/菜鸟」口径）。
-# 简称直接使用业务对照表备注列（如 兰州中心仓 / 济南菜鸟 / 青岛优品）；空调原 20 仓（苏州大库等）保持不变。
-# 字段：all=地址须全含；any=地址任一命中；recv/recvAll=收货客户名称（receivers）辅助条件，用来区分同一园区的多个简称。
-BINGXI_SHORTNAME_RULES = [
-    # —— 甘肃冰洗营销中心（兰州 / 银川）——
-    {"name": "兰州优品", "all": ("桑园子老年公寓对面",), "any": ("鼎丰仓",)},
-    {"name": "兰州菜鸟", "all": ("桑园子老年公寓对面",), "any": ("安得菜鸟",)},
-    {"name": "兰州中心仓", "any": ("和平大道156号", "和平智慧物流园", "物产集团兰州物流园")},
-    {"name": "兰州五星", "any": ("牡丹江街266号", "皋兰县石洞镇")},
-    {"name": "兰州京东", "all": ("泰山路",), "any": ("京东亚洲一号", "牡丹江街")},
-    {"name": "银川新百", "any": ("望远镇新百物流", "新百物流")},
-    {"name": "银川京东", "any": ("银川日日顺物流园", "日日顺物流园京东仓库")},
-    # —— 济南冰洗营销中心（济南 / 济宁 / 泰安 / 德州齐河）——
-    {"name": "济南掌牛", "any": ("临港路3599号", "6号库7号门")},
-    {"name": "济南五星", "all": ("安博济南高新国际物流园",), "any": ("5号库", "10号门", "二期")},
-    {"name": "济南苏宁", "any": ("港源6路1193号", "苏宁保税区物流中心")},
-    {"name": "济南银座", "any": ("港源六路1193号", "宇培园区1号库")},
-    {"name": "济宁九龙", "any": ("东外环366号", "樱花五金", "安畅物流园九龙仓库", "九龙仓库")},
-    {"name": "济南菜鸟", "any": ("纬二路以南名嘉东路以东", "名嘉东路以东")},
-    {"name": "济南京东", "any": ("济阳先行区京东亚一", "济阳先行区亚洲一号", "崔寨镇", "崔耿路")},
-    {"name": "济宁五星", "any": ("大安镇北环城路77号", "传化公路港")},
-    {"name": "济宁京东", "any": ("经典智慧物流园", "D库9号门")},
-    {"name": "济南中心仓", "any": ("齐河盖世西门锦兴库", "齐河盖世")},
-    {"name": "济宁中心仓", "any": ("金盛物流园", "东黄村", "天梓物流", "南李庄村北侧")},
-    {"name": "泰安三源", "any": ("大白峪钢材市场", "104国道大白峪")},
-    # —— 青岛冰洗营销中心（青岛 / 潍坊 / 烟台 / 淄博 / 日照 / 临沂）——
-    {"name": "潍坊三联", "any": ("清池街道三联仓库", "潍坊市奎文区")},
-    {"name": "烟台日日顺", "any": ("澳柯玛大街132号", "黄家疃仓库")},
-    {"name": "青岛五星", "any": ("傍海南路1号", "青岛中外运储运")},
-    {"name": "潍坊大商", "any": ("宝山路118号", "四宝山街道")},
-    {"name": "潍坊百货", "any": ("北宫西街与殷大路", "中百配送中心")},
-    {"name": "临沂三联", "any": ("三联百川物流仓库", "常旺环保材料", "凯利家电商场", "沂水县沂城街道健康路9号")},
-    {"name": "青岛苏宁", "any": ("广水路771号", "金水路和永川路")},
-    {"name": "日照凌云", "any": ("上海路与绍兴路交汇", "奎山街道")},
-    {"name": "临沂金鹰", "any": ("西中环与金一路", "立家新能源车业")},
-    # 平安不动产青岛嘉丰工业物流园B-2库：对照表「青岛优品」「青岛天猫」同址，统一称「青岛优品」
-    {"name": "青岛优品", "any": ("平安不动产青岛嘉丰工业物流园", "瑞仁路与云河路")},
-    {"name": "临沂九州", "any": ("沂河路与沃尔沃路", "九州商业集团")},
-    {"name": "青岛京东", "any": ("京东亚洲一号青岛智慧物流园", "交大大道", "渭河路1号")},
-    {"name": "青岛穗乃果", "any": ("广水路171号", "金水路和达川路")},
-    {"name": "潍坊京东", "any": ("潍昌路京昌物流园", "京昌物流园", "朱刘街道")},
-    {"name": "烟台三联", "any": ("绍兴路中段三联仓库", "福新街道绍兴路")},
-    {"name": "潍坊银座", "any": ("长松路288号", "万方物流园内三基物流")},
-    # 临沂安得大库（安得办公室）→ 临沂中心仓
-    {"name": "临沂中心仓", "any": ("临工路与澳门路交汇处东北角", "朝阳街道临工路")},
-    # 潍坊安得老库（潍坊美通/美的物流园）→ 沿用业务表称呼「潍坊中心仓」
-    {"name": "潍坊中心仓", "any": ("北宫街殷大路美的物流园", "于河街道北宫街殷大路")},
-    # —— 武汉冰洗营销中心（武汉 / 鄂州 / 孝感）——
-    # 葛店电商大道2号安博葛店物流中心：按收货客户名称区分 武汉菜鸟 / 武汉优品 / 鄂州中心仓
-    {"name": "武汉菜鸟", "all": ("安博葛店物流中心",), "any": ("安得菜鸟",)},
-    {"name": "武汉菜鸟", "any": ("安博葛店物流中心",), "recv": ("菜鸟", "天猫正品")},
-    {"name": "武汉优品", "any": ("安博葛店物流中心",), "recv": ("天猫优品",)},
-    {"name": "鄂州中心仓", "any": ("电商大道2号安博葛店物流中心", "安博葛店物流中心")},
-    {"name": "鄂州京东", "all": ("唯品会",), "any": ("28号库",)},
-    {"name": "鄂州中心仓", "all": ("唯品会",), "any": ("4号门", "唯品会物流园")},
-    {"name": "武汉京东", "any": ("高桥三路211号京东物流园", "阳逻经济开发区京东大道亚一", "阳逻经济技术开发区京东大道亚一")},
-    {"name": "武汉苏宁", "any": ("吴家山街道苏宁物流基地", "东西湖区苏宁物流基地")},
-    {"name": "孝感京配", "all": ("凤鸣路",), "any": ("瀚溥园区", "瀚博园区", "丰树园区隔壁")},
-    {"name": "武汉泰欣", "any": ("九支沟工贸仓库",)},
-    {"name": "武汉五星", "any": ("绿色南路青山宝湾国际物流", "青山宝湾国际物流")},
-    # —— 徐州冰洗营销中心（扬州 / 淮安 / 宿迁 / 徐州 / 连云港 / 泰州）——
-    {"name": "扬州五星", "any": ("古渡路20号", "普洛斯物流园五星电器物流中心")},
-    {"name": "淮安菜鸟", "any": ("开祥路6号", "淮安宇培仓储物流园")},
-    {"name": "宿迁京东", "any": ("张家港大道京东智能产业园", "宿迁宿豫二期")},
-    {"name": "徐州五星", "any": ("鼓润路中山府", "鼓楼区琵琶街道")},
-    {"name": "扬州京东", "any": ("龙泉路7号", "丰树扬州综合产业园")},
-    {"name": "淮安五星", "any": ("开祥路8号", "新地物流园")},
-    {"name": "宿迁优品", "any": ("通湖物流园", "黄河街道宿城区")},
-    {"name": "淮安中心仓", "any": ("通港路北侧江苏增力", "增力现代物流园")},
-    {"name": "连云港五星", "any": ("丰树连云港物流产业园", "连云区板桥街道")},
-    {"name": "泰州中心仓", "any": ("马楼路83号", "豪威物资")},
-    {"name": "徐州中心仓", "any": ("普洛斯双楼物流园", "大吴街道")},
-]
-
-# v3.61：芜湖（厨热）发货的 17 个收货仓简称（业务对照表：仓库 / 送货单位 / 送货地址）。
-# 只在服务平台为「芜湖」时优先匹配（其余基地仍走上面的规则），因为同一仓库在不同业务口径下称呼不同：
-# 如「齐河盖世西门锦兴库」冰洗口径叫「济南中心仓」，芜湖厨热口径叫「德州京东小件」；
-# 「空港2号路京东亚洲一号项目部」按地址看像京东仓，芜湖厨热口径叫「昆明安得」。
-# 同义称呼：安得 = 大库 = 中心仓（安得自营仓）；电商 = 菜鸟。
-WUHU_SHORTNAME_RULES = [
-    # —— 贵阳 ——
-    {"name": "贵阳苏宁", "city": "贵阳", "any": ("苏宁物流园",)},
-    # 美安物流园：表内「贵阳安得」= 芜湖厨热贵阳区域安得正品-财务；同园区 2 号门为电商菜鸟仓（W-电商菜鸟大电正品-成品）
-    {"name": "贵阳菜鸟", "all": ("美安物流园",), "recv": ("菜鸟", "电商")},
-    {"name": "贵阳安得", "any": ("美安物流园",)},
-    {"name": "贵阳京东", "any": ("宇培贵阳物流园",)},
-    # —— 遵义 ——
-    {"name": "遵义京东", "any": ("安能分拨中心", "魏家林")},
-    # —— 赣州 ——
-    {"name": "赣州京东", "any": ("保税区京东物流", "京东大件运营中心")},
-    # 表内「赣州安得」送货单位为 W-电商菜鸟大电正品-成品，地址为综合保税区美妆协同仓
-    {"name": "赣州安得", "any": ("美妆协同仓", "综合保税区B1")},
-    {"name": "赣州四平", "any": ("四平电器", "四平家电")},
-    # —— 南昌 ——
-    {"name": "南昌京东", "any": ("铁路口岸物流园", "京东大件仓库", "向塘西大道京东")},
-    {"name": "南昌苏宁", "any": ("昌西大道1818号",)},
-    # —— 宜春 ——
-    {"name": "宜春安得", "any": ("光电产业园", "祥符镇320国道")},
-    # —— 德州（齐河）——
-    {"name": "德州京东小件", "any": ("齐河盖世", "盖世西门锦兴库")},
-    # 齐河美安储运：表内「德州安得」= 芜湖厨热济南区域安得正品-财务；同园区另有收货客户为电商菜鸟（W-电商菜鸟大电正品-成品）的仓
-    {"name": "德州菜鸟", "all": ("齐河美安储运",), "recv": ("菜鸟", "电商")},
-    {"name": "德州安得", "any": ("齐河美安储运", "表白寺镇")},
-    # —— 济南 ——
-    {"name": "济南京东", "city": "济南", "any": ("济阳先行区亚洲一号", "济阳先行区京东亚一", "济阳先行区", "崔寨")},
-    {"name": "济南苏宁", "any": ("苏宁保税区", "港源六路", "港源6路")},
-    # —— 昆明 ——
-    {"name": "昆明安得", "any": ("京东亚洲一号项目部", "空港2号路")},
-    # 京东亚洲一号昆明空港物流园：表内未列；收货客户为电商菜鸟（W-电商菜鸟大电正品-成品）时记昆明菜鸟
-    {"name": "昆明菜鸟", "any": ("京东亚洲一号昆明空港物流园", "空港物流园一期"), "recv": ("菜鸟", "电商")},
-    {"name": "昆明京东", "any": ("宇培昆明物流园",)},
-    {"name": "昆明苏宁", "any": ("云瑞路", "昆明苏宁物流基地")},
-]
-
-# v3.69：潍坊「传化」与「中心仓」（北宫街殷大路美的物流园）视为同一个仓库。
-# 客户要求合肥（及无锡等冰洗平台）送到潍坊的货统一送到传化，地址上可能写成 传化（东风西街10806 / 传化物流园二期 等）
-# 也可能写成 美的物流园，发信息时统一显示「潍坊中心仓」。按发货信息区分：冰洗（洗衣机/冰箱）→ 潍坊中心仓；
-# 厨热/空调等其他品类发传化仍按 v3.68「潍坊传化」。
-BINGXI_CAT_KEYWORDS = ("洗衣机", "冰箱")
-WEIFANG_CHUANHUA_ADDR_KW = ("传化", "东风西街10806", "3号仓安德仓")
-
-# v3.62：小客户自己的收货地址，实际货送安得中心仓（业务口径）：
-# 客户的货放在安得中心仓、卖出去后从中心仓发货；或客户在外地但单量小，由我们送到安得中心仓后再由中心仓小车转配。
-# 我们只负责送到中心仓，所以群消息体积行前缀应显示中心仓，而不是客户自己的地址/城市。
-# 依据 2026-12 安得派车单与明细比对：这些明细地址从不作为派车单主地址出现（车实际只去中心仓），
-# 或拼车单的主卸货地址为对应安得仓（如清镇普洛斯的天猫优品，拼车单主地址是贵阳安得美安物流园）。
-# 注意：宜春菜鸟脱敏地址（高安市****）曾作为派车单主地址，是独立卸货点，不并进中心仓；潍坊传化二期大件仓（东风西街10806号）v3.64 已确认为潍坊安得外库=潍坊传化（中心仓）。
-CUSTOMER_HUB_RULES = [
-    {"name": "贵阳安得", "any": ("普洛斯贵阳铁路港物流园",)},           # 张家口天猫优品*经销（清镇市巢凤街道普洛斯贵阳铁路港物流园）
-    {"name": "临沂中心仓", "any": ("金龙顺发仓库",)},                   # 山东云锐网络科技有限公司（兰山区前十街金龙顺发仓库）
-    {"name": "青岛优品", "any": ("岭郅青岛智慧物流园",)},               # 青岛猫里云定制家居科技有限公司（平度市南村镇）
-    # v3.64：潍坊安得外库 = 潍坊传化（东风西街10806号 / 传化物流园二期，山东全福元、潍坊传化二期物流园大件仓），不再回退「潍坊客户」
-    # v3.68：潍坊的货只要是「传化」（传化物流园/传化二期/传化大件仓/安德仓等）统一叫 潍坊传化
-    {"name": "潍坊传化", "city": "潍坊", "any": ("传化", "东风西街10806", "3号仓安德仓")},
-    # v3.64：青岛电商 = 城阳电商+菜鸟（京东(城阳)智能产业园，城阳区龙门路36号）
-    {"name": "青岛电商", "city": "青岛", "any": ("龙门路36号", "城阳智能产业园", "城阳)智能产业园")},
-    {"name": "南宁大库", "any": ("大汇仓储物流基地",)},                 # 广西友利合商贸有限公司
-    # v3.63：地址本身写明「安得物流园」= 安得中心仓（滁州服务中心发货：美的合肥基地/小天鹅合肥基地正品-财务）
-    {"name": "合肥中心仓", "city": "合肥", "any": ("安得物流园",)},
-]
-
-# 其他基地（城市）里能按同样逻辑识别的仓库：地址本身写明品牌/仓型时，用「城市+品牌」作简称
-# （如 贵阳京东、昆明苏宁、鄂州菜鸟、鄂州唯品会）；识别不出的仍沿用城市名。
-DEST_BRAND_SUFFIXES = [
-    ("唯品会", ("唯品会",)),
-    ("京配", ("京配",)),
-    ("京东", ("京东", "亚洲一号", "亚一")),
-    ("苏宁", ("苏宁",)),
-    ("菜鸟", ("菜鸟",)),
-    ("天猫", ("天猫",)),
-    ("五星", ("五星",)),
-]
-
-
-# v3.65：收货客户名称（送货单位/客户名称）→ 渠道仓简称。
-# 电商、菜鸟、京配、京东、苏宁、五星、唯品会 等渠道仓有可能与安得中心仓/大库同址
-# （如合肥安得物流园里的「美的合肥基地京东正品-财务」、潍坊美的物流园里的「合肥冰箱潍坊区域电商样品-财务仓」），
-# 这类有客户名称可分辨的按客户名称分类；客户名称看不出渠道的（经销商、安得正品-财务、小客户等）才按地址归到中心仓/对照表仓库。
-# 注意：排除「家电商场/电子商务公司」等经销商名称里的「电商」字样；「天猫正品-财务」= 天猫电商仓，沿用「电商=菜鸟」；
-# 「天猫优品」是经销商（按地址归仓：兰州/青岛叫优品，贵阳清镇归贵阳安得）。
-RECV_CHANNEL_RULES = [
-    ("唯品会", ("唯品会",)),
-    ("五星", ("五星",)),          # 京东五星电器 → 五星
-    ("京配", ("京配",)),
-    ("京东", ("京东",)),
-    ("苏宁", ("苏宁",)),
-    ("菜鸟", ("菜鸟",)),
-    ("菜鸟", ("天猫正品",)),      # 天猫正品-财务 = 天猫电商仓，沿用「电商=菜鸟」
-    ("菜鸟", ("电商",)),          # W-电商菜鸟… / W-电商京东…（京东已先命中）/ 电商样品-财务仓 / 孝感电商仓
-]
-_RECV_CHANNEL_BLOCK = ("家电", "电子商务")
-
-# v3.65：地址本身写明的中心仓特征（安得=大库=中心仓）：没有对照表规则命中时归到「城市+中心仓」
-CENTER_ADDR_KEYWORDS = ("安得", "美安", "大库", "中心仓")
-
-# v3.67：恒安业务（在安得体系内发运的恒安外部业务，如孝感恒安大道孝德路交叉口的 孝感电商仓 / 孝感RDC）。
-# 家电产品属于安得内部业务（仍走上面的安得渠道/中心仓口径）；其他品类属于外部业务，
-# 按恒安客户口径统一显示「城市+客户」（如 孝感客户），不套用「电商=菜鸟」等内部渠道分类。
-HENGAN_ADDR_KEYWORDS = ("恒安",)
-HOME_APP_CAT_KEYWORDS = ("厨热", "空调", "洗衣机", "冰箱", "热水器", "家电", "冷柜", "洗碗机")
-
-
-def _is_external_hengan_cat(cat):
-    """v3.67：非家电品类（如 其他；未写品类时按外部处理）属于恒安等外部业务；家电属于安得内部业务。"""
-    c = clean(cat)
-    return not any(k in c for k in HOME_APP_CAT_KEYWORDS)
-
-
-def _recv_channel(text):
-    """收货客户名称 → 渠道简称（唯品会/五星/京配/京东/苏宁/菜鸟）；看不出渠道时返回空串。"""
-    t = clean(text)
-    if not t:
-        return ""
-    for name, kws in RECV_CHANNEL_RULES:
-        for k in kws:
-            if k not in t:
-                continue
-            if k == "电商" and any(b in t for b in _RECV_CHANNEL_BLOCK):
-                continue
-            return name
-    return ""
-
-
-def _is_center_label(lab):
-    """简称是否属于「安得中心仓/大库」一类（可与渠道仓同址，客户名称能分辨渠道时按客户名称分）。"""
-    lab = clean(lab)
-    if not lab:
-        return False
-    if "中心仓" in lab or "大库" in lab:
-        return True
-    return lab.endswith("安得") or lab.endswith("传化")
-
-
-def dest_shortname(addr, city=None, receivers=None, site=None, cat=None):
-    """送货地址（可附收货客户名称/服务平台）→ 公司内部仓库简称。
-
-    v3.65 规则顺序：
-    1) 平台对照表规则（芜湖平台 17 仓仅在服务平台含芜湖时优先）——表内已明确的称呼不被客户名称覆盖；
-    2) 客户名称渠道分类：电商/菜鸟、京配、京东、苏宁、五星、唯品会 → 「城市+渠道」
-       （渠道仓与中心仓/大库可能同址，如合肥安得物流园里既有安得正品-财务也有京东正品-财务）；
-    3) 按地址归类：地址是中心仓（安得/美安/大库/中心仓，或表内已定）→ 对应简称 / 「城市+中心仓」；
-    4) 地址自带品牌 → 「城市+品牌」；5) 其余模糊为「城市+客户」。
-    """
-    s = _norm_dest_text(addr)
-    rtext = _norm_dest_text(" ".join(clean(x) for x in (receivers or []) if clean(x)))
-    city = clean(city) or delivery_city(addr)
-    if not s:
-        return (city + "客户") if city else ""
-    # v3.67：恒安外部业务（恒安仓库地址 + 非家电品类）不套用安得内部渠道（电商=菜鸟）；
-    # v3.72：按恒安自己的收货仓库名分行显示（孝感RDC / 孝感电商仓），不再合并成「城市+客户」；
-    #        收货客户名缺失或有多个客户共址时仍退回「城市+客户」。
-    if city and _is_external_hengan_cat(cat) and any(k in s for k in HENGAN_ADDR_KEYWORDS):
-        rcvs = []
-        for x in (receivers or []):
-            nm = simplify_receiver_name(x)
-            if nm and nm not in rcvs:
-                rcvs.append(nm)
-        if len(rcvs) == 1:
-            return rcvs[0]
-        return city + "客户"
-    # v3.69：冰洗发潍坊的传化地址 = 潍坊中心仓（同一仓库），统一显示「潍坊中心仓」
-    c_low = clean(cat)
-    if city == "潍坊" and c_low and any(k in c_low for k in BINGXI_CAT_KEYWORDS) and any(k in s for k in WEIFANG_CHUANHUA_ADDR_KW):
-        return "潍坊中心仓"
-    rules = CUSTOMER_HUB_RULES + DEST_SHORTNAME_RULES + BINGXI_SHORTNAME_RULES
-    # v3.61：芜湖（厨热）发货有自己的仓库称呼，仅在该平台的群里优先使用
-    wuhu = "芜湖" in clean(site)
-    if wuhu:
-        rules = WUHU_SHORTNAME_RULES + rules
-    n_wuhu = len(WUHU_SHORTNAME_RULES) if wuhu else 0
-    base, src = None, ""
-    for idx, rule in enumerate(rules):
-        if rule.get("city") and city != rule["city"]:
-            continue
-        if any(k not in s for k in (rule.get("all") or ())):
-            continue
-        if any(k not in rtext for k in (rule.get("recvAll") or ())):
-            continue
-        any_kw = rule.get("any") or ()
-        if any_kw and not any(k in s for k in any_kw):
-            continue
-        recv_any = rule.get("recv") or ()
-        if recv_any and not any(k in rtext for k in recv_any):
-            continue
-        if any(k in s for k in (rule.get("none") or ())):
-            continue
-        base = rule["name"]
-        src = "wuhu" if idx < n_wuhu else "rule"
-        break
-    if base is None and city:
-        for suffix, kws in DEST_BRAND_SUFFIXES:
-            if any(k in s for k in kws):
-                base, src = city + suffix, "brand"
-                break
-    if base is None and city:
-        if any(k in s for k in CENTER_ADDR_KEYWORDS):
-            base, src = city + "中心仓", "center"
-        else:
-            # v3.63：送货地址/收货地址/客户地址都不是能统一到中心仓的仓库 → 模糊处理为「城市+客户」
-            base, src = city + "客户", "fallback"
-    if base is None:
-        return city
-    # v3.65：客户名称能看出渠道时按客户名称分类（芜湖平台对照表已明确指定的保持表内称呼，如 赣州安得 / 昆明安得 / 德州菜鸟）
-    ch = _recv_channel(rtext) if city else ""
-    if ch and src != "wuhu":
-        if src in ("center", "fallback") or _is_center_label(base) or (src == "brand" and not base.endswith(ch)):
-            return city + ch
-    return base
+# ---------------- 仓库简称与地址脱敏规则（已抽离至 warehouse_rules.py + warehouse_rules.json） ----------------
+import warehouse_rules as WAREHOUSE_RULES
+from warehouse_rules import (
+    _norm_addr, simplify_receiver_name, short_delivery_addr, delivery_city, _norm_dest_text,
+    DEST_SHORTNAME_RULES, BINGXI_SHORTNAME_RULES, WUHU_SHORTNAME_RULES, CUSTOMER_HUB_RULES,
+    BINGXI_CAT_KEYWORDS, WEIFANG_CHUANHUA_ADDR_KW, DEST_BRAND_SUFFIXES, RECV_CHANNEL_RULES,
+    CENTER_ADDR_KEYWORDS, HENGAN_ADDR_KEYWORDS, HOME_APP_CAT_KEYWORDS,
+    _is_external_hengan_cat, _recv_channel, _is_center_label, _match_custom_warehouse_rule,
+    dest_shortname,
+)
+WAREHOUSE_RULES.set_custom_rules_provider(lambda: LEDGER.list_custom_rules(include_disabled=False))
 
 
 def anto_cat_sorted(cats):
@@ -1504,8 +1085,7 @@ def write_csv(path, rows):
 
 # ---------------- 本地 Excel / TXT 保存（不发到企业微信群） ----------------
 
-XLSX_WIDTHS = {"日期": 21, "服务平台": 18, "车牌号": 13, "司机名字": 11, "电话": 15,
-               "台数": 9, "体积": 11, "毛重": 10, "cp单号": 30, "收货地址": 48}
+from excel_exporter import XLSX_WIDTHS, write_xlsx as _write_xlsx_shared
 
 
 def local_export_dir():
@@ -1515,42 +1095,8 @@ def local_export_dir():
 
 
 def write_xlsx(path, summary_rows, detail_rows):
-    """一个 Excel 工作簿两个 Sheet：按车汇总、按车明细。"""
-    wb = Workbook()
-    thin = Side(style="thin", color="D5DFEE")
-    border = Border(left=thin, right=thin, top=thin, bottom=thin)
-
-    def fill_sheet(ws, rows):
-        ws.append(COLUMNS)
-        for c in range(1, len(COLUMNS) + 1):
-            cell = ws.cell(row=1, column=c)
-            cell.font = Font(bold=True, color="1F3864")
-            cell.fill = PatternFill("solid", fgColor="EAF2FF")
-            cell.alignment = Alignment(horizontal="center", vertical="center")
-            cell.border = border
-        for r in rows:
-            ws.append([
-                r.get("日期") or "", r.get("服务平台") or "", r.get("车牌号") or "", r.get("司机名字") or "",
-                str(r.get("电话") or ""), float(r.get("台数") or 0), float(r.get("体积") or 0),
-                float(r.get("毛重") or 0), r.get("cp单号") or "", r.get("收货地址") or "",
-            ])
-        for i, col in enumerate(COLUMNS, 1):
-            ws.column_dimensions[get_column_letter(i)].width = XLSX_WIDTHS.get(col, 14)
-        for row in ws.iter_rows(min_row=2, min_col=5, max_col=5):
-            for cell in row:
-                cell.number_format = "@"
-        for row in ws.iter_rows(min_row=2, min_col=6, max_col=8):
-            for cell in row:
-                cell.number_format = {6: "0", 7: "0.0000", 8: "0.000"}.get(cell.column, "General")
-        ws.freeze_panes = "A2"
-        ws.auto_filter.ref = ws.dimensions
-
-    ws1 = wb.active
-    ws1.title = "按车汇总"
-    fill_sheet(ws1, summary_rows)
-    ws2 = wb.create_sheet("按车明细")
-    fill_sheet(ws2, detail_rows)
-    wb.save(path)
+    """一个 Excel 工作簿两个 Sheet：按车汇总、按车明细（已抽离至 excel_exporter.py）。"""
+    return _write_xlsx_shared(path, summary_rows, detail_rows, columns=COLUMNS, widths=XLSX_WIDTHS)
 
 
 def summary_row_key(r):
@@ -1845,27 +1391,26 @@ def row_has_status(hist, r, kind, field):
 
 
 def _read_history():
-    try:
-        with open(HISTORY_PATH, "r", encoding="utf-8") as f:
-            h = json.load(f)
-        if isinstance(h, dict) and isinstance(h.get("vehicles"), dict):
-            return h
-    except Exception:
-        pass
-    return {"vehicles": {}}
+    vehicles = LEDGER.load_namespace("annto", mirror_json_path=HISTORY_PATH, mirror_root_key="vehicles")
+    return {"vehicles": vehicles}
 
 
 def _write_history(hist):
-    os.makedirs(CACHE_DIR, exist_ok=True)
-    tmp = HISTORY_PATH + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(hist, f, ensure_ascii=False, indent=1)
-    os.replace(tmp, HISTORY_PATH)
+    LEDGER.save_namespace("annto", (hist or {}).get("vehicles") or {},
+                          mirror_json_path=HISTORY_PATH, mirror_root_key="vehicles", backup=True)
 
 
 def load_history():
     with HISTORY_LOCK:
         return _read_history()
+
+
+def load_history_safe():
+    """读取历史：损坏时不静默假装全部未发，而是显式返回 (空历史, 错误原因)。"""
+    try:
+        return load_history(), ""
+    except LedgerCorruptError as exc:
+        return {"vehicles": {}}, str(exc)
 
 
 def mark_history(keys, field, when, extra=None):
@@ -1890,19 +1435,35 @@ def mark_history(keys, field, when, extra=None):
 
 def annotate_rows(state, hist=None):
     """给展示行附上发送状态/保存状态；并给出默认勾选（未发送过的新车）。"""
+    corrupt_err = ""
     if hist is None:
-        hist = load_history()
+        hist, corrupt_err = load_history_safe()
+    state["ledgerCorrupt"] = bool(corrupt_err)
+    state["ledgerError"] = corrupt_err
+    if corrupt_err:
+        # 账本损坏时禁止把车辆标成“可默认勾选”，全部进入需核对态防止误发
+        for r in state.get("summaryRows") or []:
+            r["_key"] = summary_row_key(r)
+            r["_sent"] = False
+            r["_ledgerUncertain"] = True
+        state["defaultKeys"] = []
+        state["sentCount"] = 0
+        state["unsentCount"] = len(state.get("summaryRows") or [])
+        return state
     # v3.77：旧发送记录补记发时车牌基准（不触发补发，只用于以后检测车牌改动）
     try:
         hist = ensure_cp_plate_baseline(state, hist)
     except Exception as exc:
         log("ensure cp plate baseline failed: %s" % exc)
+    uncertain_keys = {u.get("unit_key") for u in LEDGER.list_uncertain_attempts("annto")}
     v = hist.get("vehicles") or {}
     summary = state.get("summaryRows") or []
     for r in summary:
         k = summary_row_key(r)
         rec = v.get(k) or {}
         r["_key"] = k
+        r["_ledgerUncertain"] = False
+        r["_sendUncertain"] = k in uncertain_keys
         sent = row_has_status(hist, r, "S", "sentAt")
         r["_sent"] = bool(sent)
         repost = []
@@ -3083,12 +2644,19 @@ def save_local_exports(state, push_mode=False, push_keys=None):
     mark_saved(sig_pairs, cp_keys, when, excel_name)
     for r in write_sum:
         r["_savedAt"] = when
+    txt_path = ""
     txt_rows = [r for r in write_sum if not r.get("_excelOnly")]
     if txt_rows:
         txt_path = os.path.join(out_dir, "发运速览_%s.txt" % base)
         with open(txt_path, "w", encoding="utf-8") as f:
             f.write(build_short_text(state, rows=txt_rows))
         saved["txt"] = {"name": os.path.basename(txt_path), "path": txt_path, "size": os.path.getsize(txt_path)}
+    try:
+        if saved.get("excel"):
+            LEDGER.record_export("annto", saved["excel"][0]["path"], txt_path=txt_path,
+                                 row_count=len(write_sum), summary=msg)
+    except Exception as exc:
+        log("record annto export to ledger failed: %s" % exc)
     state["local"] = saved
     return saved
 
@@ -3180,6 +2748,8 @@ def process_rows(raw_rows, include_pending=True, by_trip=True, confirm_start=Non
             "车牌号": clean(r.get("vehicleCard")),
             # v3.76：装货时的真实车牌（安得 ocrVehicleCard；车辆在途后 vehicleCard 可能被改回虚假车牌）
             "_ocrPlate": clean(r.get("ocrVehicleCard")),
+            "_accountId": clean(r.get("_accountId")),
+            "_accountName": clean(r.get("_accountName")),
             "司机名字": clean(r.get("driver")),
             "电话": clean(r.get("driverContactWay")),
             "台数": float(r.get("loadedEa") or 0),
@@ -3242,6 +2812,8 @@ def process_rows(raw_rows, include_pending=True, by_trip=True, confirm_start=Non
                 "收货地址": uniq_join([x["收货地址"] for x in vs], "；"),
                 "_trip": ti,
                 "_whNames": wh_names,
+                "_accountId": clean(first.get("_accountId")),
+                "_accountName": clean(first.get("_accountName")),
             })
 
     pending_orders = sum(1 for x in recs if not x["_dispatchTime"])
@@ -3271,6 +2843,10 @@ def process_rows(raw_rows, include_pending=True, by_trip=True, confirm_start=Non
         out["_trip"] = int(r.get("_trip") or 0)
         out["_whNames"] = list(r.get("_whNames") or [])
         out["_ocrPlate"] = clean(r.get("_ocrPlate"))
+        if r.get("_accountId"):
+            out["_accountId"] = clean(r.get("_accountId"))
+        if r.get("_accountName"):
+            out["_accountName"] = clean(r.get("_accountName"))
         return out
 
     return {
@@ -3502,6 +3078,9 @@ def run_export_data(start, end, include_pending=True, trigger="console", param_e
         q_start = (_sd - datetime.timedelta(days=CONFIRM_LOOKBACK_DAYS)).strftime("%Y-%m-%d") + " 00:00:00"
         q_end = _ed.strftime("%Y-%m-%d") + " 23:59:59"
         raw_rows = query_annto_range(q_start, q_end, extra_param=param_extra)
+        acc_errors = list(ANNTO.last_errors()) if hasattr(ANNTO, "last_errors") else []
+        acc_results = list(ANNTO.last_results()) if hasattr(ANNTO, "last_results") else []
+        data_complete = not bool(acc_errors)
         raw_rows, excluded_n = apply_site_exclusions(raw_rows)
         # v3.23：只入 Excel 的平台（如佛山基干中心）单独整理，不进操作台表格、不参与发送
         raw_rows, raw_excel_only = split_excel_only_rows(raw_rows)
@@ -3588,6 +3167,9 @@ def run_export_data(start, end, include_pending=True, trigger="console", param_e
             "excelOnlySites": excel_only_sites(),
             "trigger": trigger,
             "source": "直连安得查询接口",
+            "accountErrors": acc_errors,
+            "accountResults": acc_results,
+            "dataComplete": data_complete,
         }
 
         # 附上每车「是否已发送/已保存」状态（默认只勾选未发送的新车）
@@ -3629,6 +3211,12 @@ def persist_state(state):
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False)
     os.replace(tmp, STATE_PATH)
+    # 手动查询单独保留快照，防止后台定时推送静默覆盖正在核对的手动筛选列表
+    if (state or {}).get("trigger") == "console":
+        tmp_c = CONSOLE_STATE_PATH + ".tmp"
+        with open(tmp_c, "w", encoding="utf-8") as f:
+            json.dump(state, f, ensure_ascii=False)
+        os.replace(tmp_c, CONSOLE_STATE_PATH)
 
 
 # ---------------- 企业微信消息文案 ----------------
@@ -4299,7 +3887,7 @@ def prepare_auto_rule_units(state, rule_targets, hist):
     return units, deferred
 
 
-def deliver_wecom(state, chatid=None, req_id=None, origin_chatid=None, keys=None):
+def deliver_wecom(state, chatid=None, req_id=None, origin_chatid=None, keys=None, custom_messages=None):
     """串行执行发送：逐车限速期间其他触发请求排队，避免并发叠加触发频控。"""
     if not SEND_LOCK.acquire(timeout=20):
         res = {"ok": False, "channel": "", "sent": 0,
@@ -4309,7 +3897,8 @@ def deliver_wecom(state, chatid=None, req_id=None, origin_chatid=None, keys=None
         return res
     try:
         return _deliver_wecom_locked(state, chatid=chatid, req_id=req_id,
-                                     origin_chatid=origin_chatid, keys=keys)
+                                     origin_chatid=origin_chatid, keys=keys,
+                                     custom_messages=custom_messages)
     finally:
         SEND_LOCK.release()
 
@@ -4328,6 +3917,20 @@ def send_selected_personal(state, keys, target):
         return {"ok": False, "channel": "personal", "personal": True, "sent": 0,
                 "message": "未在当前查询结果中找到勾选的车辆，请重新勾选后再发送到个人"}
     units = build_manual_send_units(state, targets)
+    if custom_messages and isinstance(custom_messages, dict):
+        for u in units:
+            r0 = (u.get("rows") or [u["row"]])[0]
+            uk = summary_row_key(r0)
+            edited = custom_messages.get(uk)
+            if edited is None:
+                for rx in (u.get("rows") or []):
+                    rk = summary_row_key(rx)
+                    if rk in custom_messages:
+                        edited = custom_messages[rk]
+                        break
+            if isinstance(edited, str) and edited.strip():
+                u["msg"] = edited.strip()
+
     msgs = [u["msg"] for u in units]
     total = len(msgs)
     label = personal_label(tid)
@@ -4361,7 +3964,7 @@ def send_selected_personal(state, keys, target):
     return res
 
 
-def _deliver_wecom_locked(state, chatid=None, req_id=None, origin_chatid=None, keys=None):
+def _deliver_wecom_locked(state, chatid=None, req_id=None, origin_chatid=None, keys=None, custom_messages=None):
     """把导出结果发送到企业微信：每车一条信息（无统计合计；Excel 只存本地不发群）。
 
     keys=None：默认只发「未发送过的新车」（口令/定时触发用）；
@@ -4369,7 +3972,15 @@ def _deliver_wecom_locked(state, chatid=None, req_id=None, origin_chatid=None, k
     每成功发出一条就立即记为已发送（中途被频控/失败中断也不丢进度，重试只补发剩余车辆）。
     返回 {ok, channel, message, sent, skipped?, selectedKeys?}。
     """
-    hist = load_history()
+    try:
+        LEDGER.ensure_writable(_ledger_mirrors())
+        hist = load_history()
+    except LedgerCorruptError as exc:
+        msg = "已停止发送：%s（请到「设置」或顶栏红字横幅处用备份恢复后再操作）" % exc
+        res = {"ok": False, "channel": "none", "sent": 0, "ledgerCorrupt": True, "message": msg}
+        with RUNTIME_LOCK:
+            RUNTIME["lastWecomResult"] = dict(res, at=state_now())
+        return res
     rows = state.get("summaryRows") or []
     explicit = keys is not None
     if explicit:
@@ -4386,6 +3997,12 @@ def _deliver_wecom_locked(state, chatid=None, req_id=None, origin_chatid=None, k
             return res
     else:
         targets = [r for r in rows if not row_has_status(hist, r, "S", "sentAt")]
+        # 跳过上次发送超时「结果不明」的车辆，防止下一轮定时推送盲目重复发群
+        uncertain_keys = {u.get("unit_key") for u in LEDGER.list_uncertain_attempts("annto")}
+        uncertain_skipped = [r for r in targets if summary_row_key(r) in uncertain_keys]
+        if uncertain_skipped:
+            targets = [r for r in targets if summary_row_key(r) not in uncertain_keys]
+            log("auto send skipped %d uncertain vehicle(s) waiting for manual confirmation" % len(uncertain_skipped))
         # 受保护平台（如芜湖清水基干中心）不自动发群：仍展示在信息栏，人工勾选后可发
         blocked_sites = [r for r in targets if site_auto_send_excluded(r)]
         if blocked_sites:
@@ -4393,8 +4010,12 @@ def _deliver_wecom_locked(state, chatid=None, req_id=None, origin_chatid=None, k
             log("auto send skipped %d vehicle(s) from autoSendExcludeSites: %s" % (
                 len(blocked_sites), "、".join(sorted({clean(r.get("服务平台")) for r in blocked_sites}))))
         if not targets:
-            msg = "没有新的车辆信息需要发送（已发送过的车辆默认不重复发送；如需重发请在操作台勾选后点「发送选中到群」）"
-            res = {"ok": True, "channel": "none", "sent": 0, "skipped": True, "message": msg}
+            if uncertain_skipped:
+                msg = "有 %d 车上次发送超时结果不明，已自动跳过不重发，请先对照企微群人工确认" % len(uncertain_skipped)
+            else:
+                msg = "没有新的车辆信息需要发送（已发送过的车辆默认不重复发送；如需重发请在操作台勾选后点「发送选中到群」）"
+            res = {"ok": True, "channel": "none", "sent": 0, "skipped": True, "message": msg,
+                   "uncertainSkipped": [summary_row_key(r) for r in uncertain_skipped]}
             with RUNTIME_LOCK:
                 RUNTIME["lastWecomResult"] = dict(res, at=state_now())
             return res
@@ -4430,6 +4051,20 @@ def _deliver_wecom_locked(state, chatid=None, req_id=None, origin_chatid=None, k
             with RUNTIME_LOCK:
                 RUNTIME["lastWecomResult"] = dict(res, at=state_now())
             return res
+
+    if custom_messages and isinstance(custom_messages, dict):
+        for u in units:
+            r0 = (u.get("rows") or [u["row"]])[0]
+            uk = summary_row_key(r0)
+            edited = custom_messages.get(uk)
+            if edited is None:
+                for rx in (u.get("rows") or []):
+                    rk = summary_row_key(rx)
+                    if rk in custom_messages:
+                        edited = custom_messages[rk]
+                        break
+            if isinstance(edited, str) and edited.strip():
+                u["msg"] = edited.strip()
 
     msgs = [u["msg"] for u in units]
     total = len(msgs)
@@ -4555,13 +4190,22 @@ def _deliver_wecom_locked(state, chatid=None, req_id=None, origin_chatid=None, k
                     wait = BOT_SEND_INTERVAL - (time.time() - last_ts[0])
                     if last_ts[0] and wait > 0:
                         time.sleep(wait)
+                    r0_u = (units[idx].get("rows") or [units[idx]["row"]])[0]
+                    ukey = summary_row_key(r0_u)
+                    uplate = clean(units[idx].get("plate")) or clean(r0_u.get("车牌号"))
+                    aid = LEDGER.record_send_attempt("annto", ukey, "sending", plate=uplate,
+                                                     group_name=st["name"], chat_id=cid, message_preview=m)
                     try:
                         _bot_send_one(lambda cc=cid, mm=m: SERVICE.call(
                             lambda bot: bot.send_markdown(cc, mm), timeout=25))
                     except Exception as exc:
-                        errors.append("发送到分群「%s」失败：%s" % (st["name"], _friendly_send_error(exc)))
+                        is_to = _is_timeout_error(exc)
+                        LEDGER.update_send_attempt(aid, "uncertain" if is_to else "failed", str(exc))
+                        tip = "（发送超时，结果不明，已标入「需核对」，请先对照企微群确认后再决定是否重发）" if is_to else ""
+                        errors.append("发送到分群「%s」失败：%s%s" % (st["name"], _friendly_send_error(exc), tip))
                         log("deliver route %s failed at msg %d/%d: %s" % (st["name"], idx + 1, total, exc))
                         raise
+                    LEDGER.update_send_attempt(aid, "sent")
                     last_ts[0] = time.time()
                     st["sent"] += 1
                     mark_sent(idx)
@@ -4601,7 +4245,18 @@ def _deliver_wecom_locked(state, chatid=None, req_id=None, origin_chatid=None, k
     if not ok_send and sent_count[0] == 0 and not use_routing and webhook_key(cfg.get("webhookUrl")):
         try:
             for i, m in enumerate(msgs):
-                webhook_send_markdown(cfg["webhookUrl"], m)
+                r0_u = (units[i].get("rows") or [units[i]["row"]])[0]
+                ukey = summary_row_key(r0_u)
+                uplate = clean(units[i].get("plate")) or clean(r0_u.get("车牌号"))
+                aid = LEDGER.record_send_attempt("annto", ukey, "sending", plate=uplate,
+                                                 group_name="Webhook", message_preview=m)
+                try:
+                    webhook_send_markdown(cfg["webhookUrl"], m)
+                except Exception as exc:
+                    is_to = _is_timeout_error(exc)
+                    LEDGER.update_send_attempt(aid, "uncertain" if is_to else "failed", str(exc))
+                    raise
+                LEDGER.update_send_attempt(aid, "sent")
                 mark_sent(i)
                 if i < total - 1:
                     time.sleep(3.3)  # 群机器人 Webhook 约 20 条/分钟
@@ -4936,8 +4591,100 @@ def empty_push_notice(start, end, dp, res):
     return "\n".join(lines)
 
 
+def incomplete_push_notice(start, end, dp, errors):
+    """当有账号查询失败/失效导致本轮数据不完整时，改发「本轮数据不完整」提醒，不再误报无新发货信息。"""
+    rng = RANGE_LABELS.get(dp.get("range") or "", "")
+    lines = [
+        "本轮数据不完整",
+        "检查时间：%s" % state_now(),
+        "统计区间：%s ~ %s%s" % (start.strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d"),
+                             ("（%s）" % rng) if rng else ""),
+        "异常原因：%s" % ("；".join(errors) if errors else "部分账号查询失败"),
+        "说明：为防漏单，本次不发「无新发货信息」，请尽快在操作台重新登录异常账号后核对。",
+    ]
+    return "\n".join(lines)
+
+
+def _hengan_receipt_decision(start, end, dp, res):
+    """独立核查恒安自身最新状态，避免安得定时推送替恒安群误发「无新发货信息」。
+    返回 (should_send, note_text, reason)。
+    - 若恒安最近查询存在报错/账号失效 → 改发「本轮数据不完整（恒安：...）」；
+    - 若恒安最近状态里有尚未发送的可发在途趟次 → 不发误导性的无新发货信息；
+    - 其余情况（恒安无异常且无待发，或未单独拉数）→ 正常发送标准空回执。
+    """
+    if HENGAN_CONSOLE is None:
+        return True, empty_push_notice(start, end, dp, res), "ok"
+    try:
+        hst = HENGAN_CONSOLE.read_state()
+    except Exception:
+        return True, empty_push_notice(start, end, dp, res), "ok"
+    if not hst or hst.get("empty"):
+        return True, empty_push_notice(start, end, dp, res), "ok"
+    errs = [str(e).strip() for e in (hst.get("errors") or []) if str(e).strip()]
+    if errs:
+        return True, incomplete_push_notice(start, end, dp, ["恒安：" + "；".join(errs)]), "hengan_incomplete"
+    try:
+        HENGAN_CONSOLE.annotate(hst)
+    except Exception:
+        pass
+    unsent_ready = [r for r in (hst.get("summaryRows") or [])
+                    if r.get("_sendable") and not r.get("_sent") and not r.get("_held")]
+    if unsent_ready:
+        return False, "", "hengan_has_pending_%d" % len(unsent_ready)
+    return True, empty_push_notice(start, end, dp, res), "ok"
+
+
+def _dispatch_scheduled_empty_notices(start, end, dp, res, state, skip_chatids=None):
+    """按平台独立判定并分发空回执：安得看安得完整度，恒安看恒安自身状态，不再互相错报。"""
+    all_plats = route_platforms("annto")
+    has_hengan = "hengan" in all_plats
+    an_complete = bool(state.get("dataComplete", True))
+    an_note = (empty_push_notice(start, end, dp, res) if an_complete
+               else incomplete_push_notice(start, end, dp, state.get("accountErrors") or []))
+    if has_hengan:
+        hg_send, hg_note, hg_reason = _hengan_receipt_decision(start, end, dp, res)
+    else:
+        hg_send, hg_note, hg_reason = False, "", "no_hengan"
+
+    # 若安得完整且恒安也正常无待发，按原配置分群顺序一次性发出（保持发送顺序与节流完全一致）
+    if an_complete and (not has_hengan or hg_reason == "ok"):
+        return notify_route_groups(an_note, platform="annto", skip_chatids=skip_chatids, platforms=all_plats)
+
+    groups_all, failed_all = [], []
+    sent_all, total_all = 0, 0
+    ok_all = True
+    if has_hengan:
+        if hg_send:
+            nr_h = notify_route_groups(hg_note, platform="hengan", skip_chatids=skip_chatids, platforms=["hengan"])
+            sent_all += int(nr_h.get("sent") or 0)
+            total_all += int(nr_h.get("total") or 0)
+            groups_all.extend(nr_h.get("groups") or [])
+            failed_all.extend(nr_h.get("failed") or [])
+            if not nr_h.get("ok") and int(nr_h.get("total") or 0) > 0:
+                ok_all = False
+        else:
+            log("skip hengan empty receipt because hengan own state=%s" % hg_reason)
+
+    other_plats = [p for p in all_plats if p != "hengan"]
+    if other_plats:
+        nr = notify_route_groups(an_note, platform="annto", skip_chatids=skip_chatids, platforms=other_plats)
+        sent_all += int(nr.get("sent") or 0)
+        total_all += int(nr.get("total") or 0)
+        groups_all.extend(nr.get("groups") or [])
+        failed_all.extend(nr.get("failed") or [])
+        if not nr.get("ok") and int(nr.get("total") or 0) > 0:
+            ok_all = False
+
+    return {"ok": ok_all, "sent": sent_all, "total": total_all, "groups": groups_all, "failed": failed_all}
+
+
 def _run_scheduled_push(dp, trigger):
     """执行一次定时推送：按配置范围查询并只发送未发送过的新车（口径与企微「导出」口令一致）。"""
+    try:
+        LEDGER.ensure_writable(_ledger_mirrors())
+    except LedgerCorruptError as exc:
+        log("scheduled push aborted: ledger corrupt: %s" % exc)
+        return {"ok": False, "sent": 0, "ledgerCorrupt": True, "message": "已停止定时推送：%s" % exc}
     start, end = range_to_dates(dp.get("range") or "yesterday")
     extra = {}
     codes = [str(c).strip() for c in (dp.get("statusCodes") or []) if str(c).strip()]
@@ -4954,35 +4701,26 @@ def _run_scheduled_push(dp, trigger):
     summary = {"at": state_now(), "ok": bool(res.get("ok")), "sent": int(res.get("sent") or 0),
                "skipped": bool(res.get("skipped")), "message": res.get("message") or "",
                "excelSaved": not bool(saved.get("skipped")), "excelMessage": saved.get("message") or ""}
-    # 本轮没有新车可发的分群各回一条「无新发货信息」回执（含检查时间），确认系统在按时检查：
-    # v3.15 整轮无新车 → 该平台全部已绑定分群都补回执；
-    # v3.73 本轮部分分群有新信息发出（routed）→ 只给本轮没收到新信息的分群补回执（原先这些群既没车也没回执）
+    # 本轮没有新车可发的分群各回一条回执（按平台各自核查完整度与待发状态，不误报）
     if res.get("ok") and dp.get("notifyWhenEmpty", True):
         try:
             got_groups = {str(x.get("chatId") or "").strip()
                           for x in (res.get("routes") or []) if int(x.get("sent") or 0) > 0}
-            # v3.78：回执发给所有已配置分群（安得 + 恒安等其它平台），不能只发平台=annto 的群
-            all_plats = route_platforms("annto")
             if not int(res.get("sent") or 0):
-                note = empty_push_notice(start, end, dp, res)
-                nr = notify_route_groups(note, platform="annto", platforms=all_plats)
+                nr = _dispatch_scheduled_empty_notices(start, end, dp, res, state, skip_chatids=None)
                 summary["emptyNotified"] = bool(nr.get("ok"))
                 summary["emptyNoticeGroups"] = nr.get("groups") or []
-                log("scheduled push empty notice ok=%s sent=%s/%s groups=%s failed=%s text=%s" % (
+                log("scheduled push empty notice ok=%s sent=%s/%s groups=%s failed=%s" % (
                     nr.get("ok"), nr.get("sent"), nr.get("total"),
-                    "、".join(nr.get("groups") or []) or "-", "；".join(nr.get("failed") or []) or "-",
-                    note.replace("\n", " / ")))
+                    "、".join(nr.get("groups") or []) or "-", "；".join(nr.get("failed") or []) or "-"))
             elif res.get("routed") and got_groups:
-                note = empty_push_notice(start, end, dp, res)
-                nr = notify_route_groups(note, platform="annto", skip_chatids=got_groups,
-                                         platforms=all_plats)
+                nr = _dispatch_scheduled_empty_notices(start, end, dp, res, state, skip_chatids=got_groups)
                 if int(nr.get("total") or 0) > 0:
                     summary["emptyNotified"] = bool(nr.get("ok"))
                     summary["emptyNoticeGroups"] = nr.get("groups") or []
-                    log("scheduled push empty notice for other groups ok=%s sent=%s/%s groups=%s failed=%s text=%s" % (
+                    log("scheduled push empty notice for other groups ok=%s sent=%s/%s groups=%s failed=%s" % (
                         nr.get("ok"), nr.get("sent"), nr.get("total"),
-                        "、".join(nr.get("groups") or []) or "-", "；".join(nr.get("failed") or []) or "-",
-                        note.replace("\n", " / ")))
+                        "、".join(nr.get("groups") or []) or "-", "；".join(nr.get("failed") or []) or "-"))
         except Exception as exc:
             summary["emptyNotified"] = False
             log("scheduled push empty notice failed: %s" % exc)
@@ -5071,148 +4809,15 @@ def scheduler_loop():
         time.sleep(15)
 
 
-# ---------------- 口令解析 ----------------
-
-DATE_FULL_RE = re.compile(r"(\d{4})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*日?")
-DATE_COMPACT_RE = re.compile(r"(?<!\d)(\d{4})(\d{2})(\d{2})(?!\d)")
-DATE_SHORT_RE = re.compile(r"(?<!\d)(\d{1,2})\s*[-/.月]\s*(\d{1,2})\s*日?(?!\d)")
-
-
-def _mkdate(y, m, d):
-    return datetime.date(int(y), int(m), int(d))
+# ---------------- 口令解析（已抽离至 wecom_commands.py） ----------------
+from wecom_commands import DATE_FULL_RE, DATE_COMPACT_RE, DATE_SHORT_RE, _mkdate, parse_command_text as _parse_cmd_impl
 
 
 def parse_command_text(raw):
-    text = (raw or "").replace("\u00a0", " ").replace("\u3000", " ").strip()
-    while text.startswith("@"):
-        parts = text.split(None, 1)
-        text = parts[1].strip() if len(parts) > 1 else ""
-    if not text:
-        return {"type": "reply", "text": HELP_TEXT}
-    low = text.lower().strip()
-    if low in ("帮助", "help", "?", "？", "口令") or low.startswith("帮助") or text == "怎么用":
-        return {"type": "reply", "text": HELP_TEXT}
-    if low == "status" or text in ("状态", "查看状态", "运行状态"):
-        return {"type": "status"}
-    # v3.41：分群绑定 / 查看分群规则（须在「设为默认群」之前匹配）
-    mb = re.match(r"^(?:绑定群|绑定到群|绑定|群名|群名称|设置群名|改群名)\s*[:：]?\s*(.+)$", text)
-    if mb:
-        nm = mb.group(1).strip().strip("「」\"'“”")
-        if nm and nm not in ("当前群", "本群"):
-            return {"type": "bind_route", "name": nm}
-    if text in ("分群", "分群状态", "查看分群", "分群推送", "群绑定"):
-        return {"type": "routes_status"}
-    if any(k in text for k in ("设为默认群", "绑定群", "绑定当前群", "设为默认")):
-        return {"type": "bind_group"}
-    if any(k in text for k in ("刷新登录", "更新登录", "刷新凭据", "更新凭据", "刷新cookie", "刷新登录态")):
-        return {"type": "refresh_cookie"}
-    m = re.match(r"^(导出|发运数据|发运|拉取数据|拉数据|数据)", text)
-    if not m:
-        return {"type": "reply", "text": "未识别该口令。\n\n" + HELP_TEXT}
-    rest = text[m.end():].strip()
-
-    include_pending = True
-    for kw in ("仅已发车", "不含未发车", "只要已发车", "仅发车", "只看已发车"):
-        if kw in rest:
-            include_pending = False
-            rest = rest.replace(kw, " ").strip()
-            break
-    # 兼容“不包含未发车 / 已发车”
-    if include_pending and any(kw in rest for kw in ("已发车",)):
-        include_pending = False
-        rest = rest.replace("已发车", " ").strip()
-
-    today = datetime.date.today()
-    start = end = None
-    label = ""
-    day_span = None  # 口令里明确写了「N天」时的天数
-    if any(k in rest for k in ("今日", "今天", "当日")):
-        start = end = today
-        label = "今日"
-    elif any(k in rest for k in ("昨日", "昨天")):
-        start = end = today - datetime.timedelta(days=1)
-        label = "昨日"
-    elif any(k in rest for k in ("本周", "这周")):
-        start = today - datetime.timedelta(days=today.weekday())
-        end = today
-        label = "本周"
-    elif "上周" in rest:
-        monday = today - datetime.timedelta(days=today.weekday() + 7)
-        start = monday
-        end = monday + datetime.timedelta(days=6)
-        label = "上周"
-    elif "本月" in rest:
-        start = today.replace(day=1)
-        end = today
-        label = "本月"
-    else:
-        # 支持「导出2天」「导出 2 天」「导出 近2天」「导出 最近2天」等写法
-        mn = re.search(r"(?:(?:近|最近|过去)\s*)?(\d+)\s*天", rest)
-        if mn:
-            n = max(1, min(120, int(mn.group(1))))
-            start = today - datetime.timedelta(days=n - 1)
-            end = today
-            day_span = n
-            label = "近%d天" % n
-    if start is None:
-        full = list(DATE_FULL_RE.finditer(rest))
-        try:
-            dates = [_mkdate(g.group(1), g.group(2), g.group(3)) for g in full]
-        except ValueError:
-            return {"type": "reply", "text": "日期无效，请检查后重试，例如：导出 2026-12-21 2026-12-23"}
-        used = [g.group(0) for g in full]
-        remainder = rest
-        for u in used:
-            remainder = remainder.replace(u, " ")
-        if not dates:
-            for g in DATE_COMPACT_RE.finditer(remainder):
-                try:
-                    dates.append(_mkdate(g.group(1), g.group(2), g.group(3)))
-                except ValueError:
-                    return {"type": "reply", "text": "日期无效，请检查后重试，例如：导出 2026-12-21 2026-12-23"}
-                remainder = remainder.replace(g.group(0), " ")
-        if not dates:
-            for g in DATE_SHORT_RE.finditer(remainder):
-                try:
-                    dates.append(_mkdate(today.year, g.group(1), g.group(2)))
-                except ValueError:
-                    return {"type": "reply", "text": "日期无效，请检查后重试，例如：导出 12-21 12-23"}
-        if dates:
-            dates.sort()
-            start, end = dates[0], dates[-1]
-            label = "指定日期"
-        else:
-            # 没写范围 = 最新信息（当天）；只发未发送过的新车
-            start = end = today
-            label = "今日"
-    if start > end:
-        return {"type": "reply", "text": "开始日期不能晚于结束日期。"}
-    if (end - start).days > 120:
-        return {"type": "reply", "text": "日期跨度请控制在 120 天以内。"}
-
-    # ---- 发车单状态：支持「在途」「抵达」「全部」等写法 ----
-    # 规则：默认只按日期查全部状态；写了「N天」（如 导出2天）默认只看「在途」；
-    # 写了具体状态名（如 在途/抵达/完成）则按该状态；写了「全部/所有状态」则不限状态。
-    status_codes = []
-    for scode, sname in STATUS_MAP.items():
-        if sname and sname in rest:
-            status_codes.append(scode)
-    want_all = any(k in rest for k in ("全部状态", "所有状态", "不限状态", "全部"))
-    if want_all:
-        status_codes = []
-    elif not status_codes and day_span is not None:
-        status_codes = ["40"]  # 在途
-    status_codes = sorted(set(status_codes), key=lambda c: STATUS_ORDER.index(STATUS_MAP[c]))
-
-    return {
-        "type": "export",
-        "start": start.strftime("%Y-%m-%d"),
-        "end": end.strftime("%Y-%m-%d"),
-        "includePending": include_pending,
-        "label": label,
-        "statusCodes": status_codes,
-        "statusLabel": "、".join(STATUS_MAP[c] for c in status_codes) if status_codes else "全部状态",
-    }
+    return _parse_cmd_impl(
+        raw, today=datetime.date.today(), help_text=HELP_TEXT,
+        status_map=STATUS_MAP, status_order=STATUS_ORDER,
+    )
 
 
 # ---------------- 口令执行（企业微信 & 测试） ----------------
@@ -5594,6 +5199,34 @@ class Handler(BaseHTTPRequestHandler):
             self._send_file(INDEX_PATH, "text/html; charset=utf-8")
             return
 
+        if path == "/legacy":
+            legacy_path = os.path.join(BASE_DIR, "legacy.html")
+            if os.path.exists(legacy_path):
+                self._send_file(legacy_path, "text/html; charset=utf-8")
+                return
+            self._send_json({"ok": False, "message": "旧版对照页面不存在"}, 404)
+            return
+
+        if path.startswith("/static/"):
+            rel = urllib.parse.unquote(path[len("/static/"):])
+            safe = os.path.basename(rel)
+            if safe != rel or not safe:
+                self._send_json({"ok": False, "message": "非法静态资源路径"}, 400)
+                return
+            fp = os.path.join(BASE_DIR, "static", safe)
+            if not os.path.isfile(fp):
+                self._send_json({"ok": False, "message": "资源不存在"}, 404)
+                return
+            ext = os.path.splitext(safe)[1].lower()
+            ctype = {".css": "text/css; charset=utf-8", ".js": "application/javascript; charset=utf-8",
+                     ".svg": "image/svg+xml", ".png": "image/png"}.get(ext, "application/octet-stream")
+            self._send_file(fp, ctype)
+            return
+
+        if path.startswith("/api/v2/"):
+            self._handle_v2("GET", parsed)
+            return
+
         if path == "/api/health":
             self._send_json(health_payload())
             return
@@ -5682,8 +5315,30 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_hengan_post(path[len("/api/hengan/"):])
         elif path.startswith("/api/konka/"):
             self._handle_konka("POST", path)
+        elif path.startswith("/api/v2/"):
+            self._handle_v2("POST", parsed)
         else:
             self._send_json({"ok": False, "message": "Not Found"}, 404)
+
+    # ----- 新版十屏工作台聚合接口（/api/v2/*） -----
+    def _handle_v2(self, method, parsed):
+        if WORKBENCH_API is None:
+            self._send_json({"ok": False, "message": "工作台模块未加载：%s" % _WORKBENCH_IMPORT_ERR}, 500)
+            return
+        sub = parsed.path[len("/api/v2/"):].strip("/")
+        qs = {k: v[-1] for k, v in urllib.parse.parse_qs(parsed.query or "").items()}
+        body = self._read_json() if method == "POST" else {}
+        if body is None:
+            self._send_json({"ok": False, "message": "请求参数格式错误"}, 400)
+            return
+        try:
+            this_mod = sys.modules[__name__]
+            code, obj = WORKBENCH_API.handle_get(this_mod, sub, qs) if method == "GET" else \
+                WORKBENCH_API.handle_post(this_mod, sub, body)
+        except Exception as exc:
+            log("v2 %s %s error: %s" % (method, sub, exc))
+            code, obj = 500, {"ok": False, "message": "工作台接口错误：%s" % exc}
+        self._send_json(obj, code)
 
     # ----- 康佳 / 新飞（独立模块 konka_console，只读展示） -----
     def _handle_konka(self, method, path):
@@ -5825,6 +5480,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"ok": False, "message": "读取查询结果失败：%s" % exc}, 500)
             return
         annotate_rows(state)
+        custom_messages = body.get("customMessages") if isinstance(body.get("customMessages"), dict) else None
         if body.get("personal"):
             # v3.54：发送到个人（机器人单聊），不改已发送状态、不存 Excel
             ptarget = str(body.get("personalTarget") or body.get("target") or "").strip()
@@ -5833,7 +5489,7 @@ class Handler(BaseHTTPRequestHandler):
                             200 if res.get("ok") else 400)
             return
         target = (str(body.get("chatid") or "").strip() or None)  # v3.41：默认按分群路由
-        res = deliver_wecom(state, chatid=target, keys=keys)
+        res = deliver_wecom(state, chatid=target, keys=keys, custom_messages=custom_messages)
         push_save_after_send(state, res)
         export_cache_clear()
         try:

@@ -41,6 +41,36 @@ class WeComError(Exception):
     pass
 
 
+class WeComTimeoutError(WeComError):
+    """等待企微回执或网络请求超时：无法确认对方是否已收到消息，需标记为结果不明。"""
+
+
+def format_wecom_markdown(content, preserve_newlines=True):
+    """企微智能机器人/Webhook Markdown 通道防吞换行保护：
+    CommonMark 会把单个换行折叠成空格，导致手机端发车信息挤成一团；
+    在普通文本行末尾补齐两个空格（Markdown 硬换行）即可保证逐行清晰显示。
+    """
+    text = str(content or "").replace("\r\n", "\n").replace("\r", "\n")
+    if not preserve_newlines or "\n" not in text:
+        return text
+    lines = text.split("\n")
+    out = []
+    total = len(lines)
+    for idx, ln in enumerate(lines):
+        if idx == total - 1:
+            out.append(ln)
+            continue
+        nxt = lines[idx + 1]
+        s = ln.strip()
+        if (not s or not nxt.strip() or ln.endswith("  ")
+                or s.startswith("#") or s.startswith(">") or s.startswith("---")
+                or s.startswith("```")):
+            out.append(ln)
+        else:
+            out.append(ln + "  ")
+    return "\n".join(out)
+
+
 def _require_live():
     """所有真实发送出口的总闸：测试模式下直接拒绝。"""
     if not runtime_env.is_live():
@@ -71,9 +101,13 @@ def webhook_send_markdown(url, content, timeout=15):
     key = webhook_key(url)
     if not key:
         raise WeComError("Webhook 地址无效（未找到 key 参数）")
-    text = (content or "").encode("utf-8")[:4000].decode("utf-8", "ignore")
-    r = requests.post("%s/send?key=%s" % (WEBHOOK_BASE, key),
-                      json={"msgtype": "markdown", "markdown": {"content": text}}, timeout=timeout)
+    formatted = format_wecom_markdown(content)
+    text = formatted.encode("utf-8")[:4000].decode("utf-8", "ignore")
+    try:
+        r = requests.post("%s/send?key=%s" % (WEBHOOK_BASE, key),
+                          json={"msgtype": "markdown", "markdown": {"content": text}}, timeout=timeout)
+    except requests.Timeout as exc:
+        raise WeComTimeoutError("群机器人请求超时，请核对企微群确认是否已发出：%s" % exc)
     j = r.json()
     if int(j.get("errcode") or 0) != 0:
         raise WeComError("群机器人消息发送失败：%s（%s）" % (j.get("errmsg"), j.get("errcode")))
@@ -308,7 +342,7 @@ class WeComBot:
             try:
                 frame = await asyncio.wait_for(fut, timeout=timeout)
             except asyncio.TimeoutError:
-                raise WeComError("等待企业微信回执超时（%s）" % cmd)
+                raise WeComTimeoutError("等待企业微信回执超时（%s），无法确认是否已送达" % cmd)
         finally:
             self._pending.pop(req_id, None)
         errcode = frame.get("errcode")
@@ -322,7 +356,8 @@ class WeComBot:
 
     async def reply_markdown(self, req_id, content):
         return await self._request("aibot_respond_msg",
-                                   {"msgtype": "markdown", "markdown": {"content": content}}, req_id=req_id)
+                                   {"msgtype": "markdown", "markdown": {"content": format_wecom_markdown(content)}},
+                                   req_id=req_id)
 
     async def reply_file(self, req_id, media_id):
         return await self._request("aibot_respond_msg",
@@ -330,7 +365,8 @@ class WeComBot:
 
     async def send_markdown(self, chatid, content):
         return await self._request("aibot_send_msg",
-                                   {"chatid": chatid, "msgtype": "markdown", "markdown": {"content": content}})
+                                   {"chatid": chatid, "msgtype": "markdown",
+                                    "markdown": {"content": format_wecom_markdown(content)}})
 
     async def send_file(self, chatid, media_id):
         return await self._request("aibot_send_msg",

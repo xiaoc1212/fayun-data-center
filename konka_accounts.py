@@ -19,13 +19,15 @@ runtime_env.add_libs_path()
 
 import hengan_accounts as HA  # noqa: E402  复用其中的浏览器调试通道
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-ACCOUNTS_FILE = os.path.join(BASE_DIR, "konka_accounts.json")
-PROFILES_DIR = os.path.join(BASE_DIR, "profiles")
+BASE_DIR = runtime_env.BASE_DIR
+DATA_DIR = runtime_env.DATA_DIR
+ACCOUNTS_FILE = os.path.join(DATA_DIR, "konka_accounts.json")
+PROFILES_DIR = runtime_env.PROFILES_DIR
 
 SITE = "https://tms.konka.com"
 LOGIN_URL = SITE + "/msd/login"
-LIST_PAGE = SITE + "/tms/transport/transportNo"
+HOME_URL = SITE + "/msd/home/index"
+LIST_PAGE = HOME_URL   # 登录后真实首页；运输单子路径直接打开会 404，需经首页 TMS 菜单进入
 API = "/api/tms-proc/proc/"
 API_TRANSPORT = API + "waybillAllocate/transport/selectList"   # 运输单：一行一车
 API_WAYBILL = API + "waybill/selectList"                       # 运单：一行一个收货方
@@ -193,16 +195,69 @@ def session_from_request(request):
             "scope": {k: v for k, v in body.items() if k.startswith("siteDataPermission")}}
 
 
-def wait_for_session(cdp, deadline):
-    """等人登录完成，再打开运输单页，截取页面自己的查询请求。"""
+SIGNED_IN_JS = "location.pathname.indexOf('login') < 0 && document.cookie.indexOf('TOKEN_MSD') >= 0"
+IS_404_JS = "document.title.indexOf('404') >= 0 || (document.body && /^\\s*404\\s+Not\\s+Found/i.test(document.body.innerText || ''))"
+# 在登录后的首页/菜单中温和尝试点 TMS 入口、运输单管理菜单和查询按钮（绝不硬跳容易 404 的子地址）
+NAV_AND_QUERY_JS = """(function () {
+  var txt = function (el) { return (el.textContent || '').replace(/\\s+/g, ''); };
+  var visible = function (el) { return !!(el && (el.offsetParent || el.getClientRects().length)); };
+  var all = Array.prototype.slice.call(document.querySelectorAll('a, button, li, span, div[role="menuitem"]'));
+  if (location.pathname === '/tms/transport/transportNo') {
+    var q = all.find(function (el) {
+      return el.tagName === 'BUTTON' && visible(el) && !el.disabled && /^(查询|搜索)$/.test(txt(el));
+    });
+    if (q) { q.click(); return 'query'; }
+    return 'on_list';
+  }
+  var link = document.querySelector('a[href="/tms/transport/transportNo"]');
+  if (link && visible(link)) { link.click(); return 'menu_link'; }
+  var leaf = all.find(function (el) {
+    return visible(el) && txt(el) === '运输单管理' && el.children.length === 0;
+  });
+  if (leaf) { leaf.click(); return 'menu_leaf'; }
+  var parent = all.find(function (el) {
+    return visible(el) && txt(el) === '运单管理' && el.children.length <= 2;
+  });
+  if (parent) { parent.click(); return 'menu_parent'; }
+  var tms = all.find(function (el) {
+    return visible(el) && /^TMS$/i.test(txt(el)) && el.children.length <= 2;
+  });
+  if (tms) { tms.click(); return 'menu_tms'; }
+  return '';
+})()"""
+
+
+def wait_for_session(cdp, deadline, on_stuck=lambda: None):
+    """等人登录完成，温和尝试进入「TMS → 运单管理 → 运输单管理」并点查询，截取页面自己的列表请求。
+
+    绝不再硬跳易 404 的固定子路径；人在窗口里手动点菜单进入并查询同样能 100% 捕获。
+    """
     cdp.send("Network.enable")
-    opened_at = 0
+    signed_at, last_nav, stuck = 0, 0, False
     while time.time() < deadline:
-        path = cdp.eval("location.pathname") or ""
-        if path and "login" not in path and time.time() - opened_at > 20:
-            cdp.send("Page.navigate", {"url": LIST_PAGE})
-            opened_at = time.time()
-        step_end = time.time() + 2
+        if not cdp.eval(SIGNED_IN_JS):
+            signed_at, last_nav, stuck = 0, 0, False
+        else:
+            if not signed_at:
+                signed_at = time.time()
+            # 如果意外落在 404 页面，自动拉回首页 /msd/home/index
+            try:
+                if cdp.eval(IS_404_JS):
+                    cdp.send("Page.navigate", {"url": HOME_URL})
+                    last_nav = time.time()
+            except Exception:
+                pass
+            # 登录后每 4 秒温和点一次下一级菜单（最多尝试 3 次），不打断人工操作
+            if time.time() - signed_at >= 2 and time.time() - signed_at <= 14 and time.time() - last_nav >= 4:
+                try:
+                    cdp.eval(NAV_AND_QUERY_JS)
+                except Exception:
+                    pass
+                last_nav = time.time()
+            if not stuck and time.time() - signed_at > 12:
+                stuck = True
+                on_stuck()
+        step_end = time.time() + 1.5
         while time.time() < step_end:
             event = cdp.next_event(step_end - time.time())
             if event and event.get("method") == "Network.requestWillBeSent":
@@ -267,6 +322,9 @@ def _login_worker(key, log):
         _LOGIN[key] = {"state": state, "message": message}
         log("konka login %s: %s %s" % (key, state, message))
 
+    def stuck():
+        _LOGIN[key] = {"state": "waiting", "message": "%s已登录，请在弹出的窗口里点「TMS → 运单管理 → 运输单管理」，再点「查询」即可自动完成" % acc["name"]}
+
     try:
         _open_browser(acc)
         deadline = time.time() + LOGIN_TIMEOUT
@@ -282,7 +340,7 @@ def _login_worker(key, log):
             cdp = None
             try:
                 cdp = EventCDP(url)
-                session = wait_for_session(cdp, deadline)
+                session = wait_for_session(cdp, deadline, stuck)
             except Exception:
                 time.sleep(1)   # 页面跳转时通道会断开，重新连接
             finally:
@@ -311,6 +369,24 @@ def query_body(acc, start, end, prefix="create"):
     body = {names[0]: start + " 00:00:00", names[1]: end + " 23:59:59"}
     body.update(site_scope(acc))
     return body
+
+
+def check_account(key):
+    """在线校验康佳/新飞账号登录态是否有效。"""
+    acc = load_account(key)
+    if not acc.get("headers"):
+        update_account(key, status="nologin", lastMsg="尚未登录")
+        return {"ok": False, "status": "nologin", "message": "尚未登录"}
+    try:
+        _post(acc, API_TRANSPORT, {"pageNum": 1, "pageSize": 1}, query_body(acc, today(), today()))
+        update_account(key, status="online", lastMsg="在线有效", lastOkAt=now_str())
+        return {"ok": True, "status": "online", "message": "在线有效"}
+    except LoginExpired as exc:
+        update_account(key, status="expired", lastMsg=str(exc))
+        return {"ok": False, "status": "expired", "message": str(exc)}
+    except Exception as exc:
+        update_account(key, status="error", lastMsg=str(exc))
+        return {"ok": False, "status": "error", "message": str(exc)}
 
 
 def start_login(key, log=lambda m: None):

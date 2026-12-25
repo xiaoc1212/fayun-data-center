@@ -31,9 +31,10 @@ import runtime_env
 
 runtime_env.add_libs_path()
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = runtime_env.BASE_DIR
+DATA_DIR = runtime_env.DATA_DIR
 OUTPUT_DIR = os.path.dirname(BASE_DIR)
-HENGAN_DIR = os.path.join(BASE_DIR, ".cache", "hengan")
+HENGAN_DIR = os.path.join(runtime_env.CACHE_DIR, "hengan")
 STATE_PATH = os.path.join(HENGAN_DIR, "state.json")
 HISTORY_PATH = os.path.join(HENGAN_DIR, "history.json")
 CONFIG_PATH = os.path.join(HENGAN_DIR, "config.json")
@@ -41,6 +42,19 @@ PUSH_STATE_PATH = os.path.join(HENGAN_DIR, "push_state.json")
 ITEMS_CACHE_PATH = os.path.join(HENGAN_DIR, "item_wh.json")
 
 import hengan_accounts as HA  # noqa: E402
+from ledger_db import LedgerCorruptError  # noqa: E402
+
+LEDGER = None
+
+
+def set_ledger(db):
+    global LEDGER
+    LEDGER = db
+
+
+def _is_timeout_error(exc):
+    s = str(exc or "").lower()
+    return isinstance(exc, TimeoutError) or ("timeout" in s) or ("timed out" in s) or ("超时" in s)
 
 VERSION = "h1.18"
 COLUMNS = ["日期", "服务平台", "车牌号", "司机名字", "电话", "台数", "体积", "毛重", "cp单号", "收货地址",
@@ -309,19 +323,25 @@ def cached_state_for(start_date, end_date, ttl=QUERY_CACHE_SECONDS, base_keys=No
 
 
 def load_history():
+    if LEDGER is not None:
+        rows = LEDGER.load_namespace("hengan", mirror_json_path=HISTORY_PATH, mirror_root_key="rows")
+        return {"rows": rows, "updatedAt": ""}
     if not os.path.exists(HISTORY_PATH):
         return {"rows": {}, "updatedAt": ""}
-    try:
-        with open(HISTORY_PATH, "r", encoding="utf-8") as f:
-            hist = json.load(f) or {}
-        hist.setdefault("rows", {})
-        return hist
-    except Exception:
-        return {"rows": {}, "updatedAt": ""}
+    with open(HISTORY_PATH, "r", encoding="utf-8") as f:
+        hist = json.load(f) or {}
+    if not isinstance(hist, dict) or not isinstance(hist.get("rows"), dict):
+        raise LedgerCorruptError("恒安历史文件已损坏或格式异常")
+    return hist
 
 
 def _save_history(hist):
     hist["updatedAt"] = now_str()
+    if LEDGER is not None:
+        LEDGER.save_namespace("hengan", hist.get("rows") or {},
+                              mirror_json_path=HISTORY_PATH, mirror_root_key="rows",
+                              extra_json={"updatedAt": hist["updatedAt"]}, backup=True)
+        return
     _atomic_write_json(HISTORY_PATH, hist)
 
 
@@ -1537,6 +1557,11 @@ def save_local_exports(state, push_mode=False, push_keys=None):
                     "savedSummary": len(out_sum), "savedDetail": len(out_det),
                     "skippedSaved": skipped_saved,
                     "message": "已保存 Excel：%s（%d 趟 / %d 张派车单）" % (fname, len(out_sum), len(out_det))}
+            if LEDGER is not None:
+                try:
+                    LEDGER.record_export("hengan", path, row_count=len(out_sum), summary=info["message"])
+                except Exception as exc:
+                    log("record hengan export to ledger failed: %s" % exc)
             log("saved excel %s summary=%d detail=%d skipped=%d" % (fname, len(out_sum), len(out_det), skipped_saved))
             return info
     except Exception as exc:
@@ -1616,7 +1641,7 @@ def run_query(start_date, end_date, trigger="console", base_keys=None):
         OP_LOCK.release()
 
 
-def deliver(state, keys=None, trigger="console"):
+def deliver(state, keys=None, trigger="console", custom_messages=None):
     """发送到企业微信群。keys=None：发送所有可发且未发送过的趟；keys=[...]：按勾选发送。"""
     if not OP_LOCK.acquire(blocking=False):
         return {"ok": False, "sent": 0, "message": "恒安数据正在查询或发送中，请稍后再试"}
@@ -1624,7 +1649,13 @@ def deliver(state, keys=None, trigger="console"):
         send_one = _CALLBACKS.get("send_one")
         if not send_one:
             return {"ok": False, "sent": 0, "message": "发送通道未就绪"}
-        hist = load_history()
+        try:
+            if LEDGER is not None:
+                LEDGER.ensure_writable([("hengan", HISTORY_PATH, "rows")])
+            hist = load_history()
+        except Exception as exc:
+            return {"ok": False, "sent": 0, "ledgerCorrupt": True,
+                    "message": "已停止发送：%s" % exc}
         rows = [r for r in (state.get("summaryRows") or []) if _is_sendable_row(r)]
         explicit = keys is not None
         if explicit:
@@ -1635,19 +1666,35 @@ def deliver(state, keys=None, trigger="console"):
                         "message": "没有选中可发送的恒安发运信息（未到发送时间/扣留的趟不能发送）"}
         else:
             targets = [r for r in rows if not row_has(hist, r, "sentAt", "S")]
+            uncertain_keys = {u.get("unit_key") for u in LEDGER.list_uncertain_attempts("hengan")} if LEDGER else set()
+            uncertain_skipped = [r for r in targets if r.get("_key") in uncertain_keys]
+            if uncertain_skipped:
+                targets = [r for r in targets if r.get("_key") not in uncertain_keys]
+                log("auto deliver skipped %d uncertain hengan trip(s)" % len(uncertain_skipped))
             if not targets:
+                msg = ("恒安：有 %d 趟上次发送超时结果不明，已自动跳过不重发，请对照企微群核对" % len(uncertain_skipped)) \
+                    if uncertain_skipped else "恒安：没有新的发运信息需要发送（已发送过或扣留的趟不重复发送）"
                 return {"ok": True, "sent": 0, "skipped": True, "selectedKeys": [],
-                        "message": "恒安：没有新的发运信息需要发送（已发送过或扣留的趟不重复发送）"}
+                        "uncertainSkipped": [r.get("_key") for r in uncertain_skipped], "message": msg}
         sent_keys, sent_count, failed = [], 0, ""
+        cm = custom_messages if isinstance(custom_messages, dict) else {}
         for r in targets:
-            md = build_trip_message(r)
+            rk = r.get("_key") or ""
+            md = cm.get(rk).strip() if isinstance(cm.get(rk), str) and cm.get(rk).strip() else build_trip_message(r)
+            aid = LEDGER.record_send_attempt("hengan", rk, "sending", plate=r.get("车牌号") or "",
+                                             group_name=r.get("服务平台") or "", message_preview=md) if LEDGER else 0
             try:
                 # h1.12：把趟次行一并传给发送回调，由主服务按分群路由（恒安 → 恒安测试）选择目标群
                 send_one(md, r)
             except Exception as exc:
-                failed = str(exc)
+                is_to = _is_timeout_error(exc)
+                if LEDGER and aid:
+                    LEDGER.update_send_attempt(aid, "uncertain" if is_to else "failed", str(exc))
+                failed = str(exc) + ("（发送超时，结果不明，请对照企微群核对后再操作）" if is_to else "")
                 log("send trip failed %s %s: %s" % (r.get("车牌号"), r.get("cp单号"), exc))
                 break
+            if LEDGER and aid:
+                LEDGER.update_send_attempt(aid, "sent")
             when = now_str()
             with HISTORY_LOCK:
                 h2 = load_history()
@@ -1732,7 +1779,11 @@ def run_scheduled_push(trigger="auto", slot=""):
         log("scheduled push issue: %s" % (res.get("message") or ""))
     elif int(res.get("sent") or 0) == 0 and dp.get("notifyWhenEmpty") and _CALLBACKS.get("notify"):
         try:
-            _CALLBACKS["notify"]("恒安业务：%s 没有可发送的新发运信息" % (slot or "定时推送"))
+            errs = state.get("errors") or []
+            if errs:
+                _CALLBACKS["notify"]("本轮数据不完整（恒安 %s）：%s" % (slot or "定时推送", "；".join(errs)))
+            else:
+                _CALLBACKS["notify"]("恒安业务：%s 没有可发送的新发运信息" % (slot or "定时推送"))
         except Exception as exc:
             log("notify empty failed: %s" % exc)
     return state, res
@@ -1869,7 +1920,8 @@ def handle_post(sub, body):
                 return 400, {"ok": False, "message": "请先查询恒安数据"}
             ensure_derived(st)
             annotate(st)
-            res = deliver(st, keys=keys, trigger="console")
+            cm = body.get("customMessages") if isinstance(body.get("customMessages"), dict) else None
+            res = deliver(st, keys=keys, trigger="console", custom_messages=cm)
             push_save_after_send(st, res)
             st["wecom"] = res
             annotate(st)
@@ -1930,6 +1982,19 @@ def handle_post(sub, body):
             return 200, {"ok": True, "config": public_config(), "message": "设置已保存"}
         if sub == "accounts/check":
             return 200, {"ok": True, "accounts": public_accounts(True)}
+        if sub == "accounts/login":
+            key = str(body.get("account") or body.get("key") or "").strip()
+            msg = HA.start_login(key, log_fn=log)
+            return 200, {"ok": True, "message": msg, "accounts": HA.public_accounts()}
+        if sub == "accounts/check-one":
+            key = str(body.get("account") or body.get("key") or "").strip()
+            data = HA.load_accounts()
+            acc = HA.find_acc(data, key)
+            if not acc:
+                return 404, {"ok": False, "message": "未找到恒安基地账号：%s" % key}
+            r = HA.check_account(acc)
+            HA.save_accounts(data)
+            return 200, {"ok": r.get("status") == "online", "result": r, "accounts": HA.public_accounts()}
         return 404, {"ok": False, "message": "Not Found"}
     except BusyError as exc:
         return 409, {"ok": False, "message": str(exc)}

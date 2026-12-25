@@ -82,30 +82,30 @@
   "accounts": [
     {
       "id": "main",
-      "name": "青岛青佳物流",
+      "name": "青佳",
       "cookiesFile": "cookies.json",
       "carriers": [
         "HC000870"
       ],
       "enabled": true,
-      "refresh": "ego",
-      "browserProfile": "",
-      "browserPort": 9333,
+      "refresh": "edge-cdp",
+      "browserProfile": "profiles/annto-main",
+      "browserPort": 9331,
       "sites": [],
       "destCities": []
     },
     {
       "id": "zhilian",
-      "name": "青岛智链顺达",
+      "name": "智链",
       "cookiesFile": "cookies.b.json",
       "carriers": [
         "HC2201855847",
         "HC24113552"
       ],
       "enabled": true,
-      "refresh": "chrome-cdp",
-      "browserProfile": "",
-      "browserPort": 9333,
+      "refresh": "edge-cdp",
+      "browserProfile": "profiles/annto-zhilian",
+      "browserPort": 9332,
       "sites": [
         "无锡基干中心"
       ],

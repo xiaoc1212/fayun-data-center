@@ -89,7 +89,7 @@ def prepare(app_dir, work):
     target = os.path.join(work, "app")
     os.makedirs(target)
     for name in os.listdir(app_dir):
-        if name.endswith(".py") or name in ("index.html", "config.example.json"):
+        if name.endswith(".py") or name in ("index.html", "config.example.json", "warehouse_rules.json"):
             shutil.copy(os.path.join(app_dir, name), target)
     export_dir = os.path.join(work, "export")
     with open(os.path.join(target, "config.example.json"), encoding="utf-8") as f:

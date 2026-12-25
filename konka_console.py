@@ -14,10 +14,11 @@ import os
 import re
 import threading
 
+import runtime_env
 import konka_accounts as KA
 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-STATE_PATH = os.path.join(BASE_DIR, ".cache", "konka", "state.json")
+BASE_DIR = runtime_env.BASE_DIR
+STATE_PATH = os.path.join(runtime_env.CACHE_DIR, "konka", "state.json")
 
 LOOKBACK_DAYS = 7      # 接口只能按创建时间查；见过创建约 4 天后才发车的单，所以往前多取 7 天再按归属日期筛
 MAX_RANGE_DAYS = 60
