@@ -61,9 +61,9 @@ class SendLock(unittest.TestCase):
         self.assertEqual(svc.status()["state"], "test")
 
     def test_schedulers_exit_in_test_mode(self):
-        """两个定时循环在测试模式下立即返回；没锁住的话子进程会一直跑到超时。"""
+        """定时推送、守护、安得凭据保活在测试模式下立即返回；没锁住的话子进程会一直跑到超时。"""
         code = ("import server as S; S.scheduler_loop(); S.HENGAN_CONSOLE.scheduler_loop(); S.guardian_watch_loop();"
-                "print('returned')")
+                "S.ANNTO = None; S.cookie_keeper_loop(); print('returned')")
         import shutil
         import tempfile
         work = tempfile.mkdtemp(prefix="console-lock-")

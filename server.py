@@ -4816,6 +4816,9 @@ def refresh_cookie_now(manual=False, alert=True):
 
 
 def cookie_keeper_loop():
+    if not runtime_env.is_live():
+        log("cookie keeper disabled: 测试模式不自动刷新安得登录凭据")
+        return
     time.sleep(8)
     while True:
         try:
