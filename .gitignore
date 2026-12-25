@@ -10,6 +10,7 @@ cookies.json
 
 # 恒安账号会话（含 token，不入库）
 accounts.json
+konka_accounts.json
 # 恒安浏览器目录（登录态）
 profiles/
 

@@ -971,6 +971,46 @@
       </div>
     </div>
   </section>
+
+  <section class="card hg-card" id="kkCard">
+    <div class="hg-head">
+      <div>
+        <div class="biz-head">
+          <span class="biz-title">康佳 / 新飞</span>
+          <span class="biz-sub">康佳 TMS · 两个账号各自登录、各自取数 · 目前只展示，不发群</span>
+        </div>
+      </div>
+      <div class="hg-acc-pills" id="kkAccounts"></div>
+    </div>
+    <div class="hg-days-row">
+      <span class="hg-days-label">日期</span>
+      <span class="hg-dates-inline">
+        <input type="date" id="kkStart" aria-label="开始日期">
+        <span class="muted">至</span>
+        <input type="date" id="kkEnd" aria-label="结束日期">
+      </span>
+      <span class="hg-days-label">账号</span>
+      <div class="chips" id="kkAccChips"></div>
+      <button id="kkBtnQuery" class="btn-primary" type="button">查询</button>
+      <span class="muted">按发车时间归到某一天；没有发车时间的按装车时间，再没有按建单时间</span>
+    </div>
+    <div class="banner hg-banner" id="kkBanner" role="status"></div>
+    <div class="hg-strip" id="kkStrip"><span class="muted">尚未查询：先登录账号，再选日期点「查询」。</span></div>
+    <div class="table-wrap">
+      <table class="data hg-data">
+        <thead>
+          <tr>
+            <th>账号</th><th>是否发车</th><th>发车时间</th><th>装车时间</th><th>车牌号</th><th>司机名字</th><th>电话</th><th>品类</th>
+            <th style="text-align:right" title="有装车记录时是实装台数，否则是计划台数">台数</th>
+            <th style="text-align:right" title="有装车记录时是实装体积，否则是计划体积">方数</th>
+            <th style="text-align:right">重量(吨)</th><th>发货仓库</th><th>客户与收货地址</th><th>配载单号</th>
+          </tr>
+        </thead>
+        <tbody id="kkBody"><tr><td colspan="14" class="empty-cell">还没有数据</td></tr></tbody>
+      </table>
+    </div>
+    <div class="hg-foot"><div>数据来源：康佳 TMS 网页的运输单、运单和订单明细报表，只查询，不修改平台数据</div></div>
+  </section>
 </div>
 
 <script>
@@ -1346,10 +1386,10 @@
     tdN.appendChild(inName);
     var tdP = cell("rt-pf");
     var sel = document.createElement("select");
-    [["annto", "安得"], ["hengan", "恒安"], ["*", "全部平台"]].forEach(function (o) {
+    [["annto", "安得"], ["hengan", "恒安"], ["konka", "康佳/新飞"], ["*", "全部平台"]].forEach(function (o) {
       var op = document.createElement("option"); op.value = o[0]; op.textContent = o[1]; sel.appendChild(op);
     });
-    sel.value = (r.platform === "hengan" || r.platform === "*") ? r.platform : "annto";
+    sel.value = ["hengan", "konka", "*"].indexOf(r.platform) >= 0 ? r.platform : "annto";
     tdP.appendChild(sel);
     var tdS = cell("rt-sites");
     var inSites = document.createElement("input"); inSites.type = "text";
@@ -3345,6 +3385,125 @@
   window.addEventListener("resize", function () {
     if (activeBtn) place(activeBtn);
   });
+})();
+</script>
+<script>
+/* 康佳 / 新飞：只读展示 */
+(function () {
+  "use strict";
+  var accounts = [], picked = {}, state = { empty: true }, busy = false, pollTimer = 0;
+  function el(id) { return document.getElementById(id); }
+  function esc(v) {
+    return String(v == null ? "" : v).replace(/[&<>"]/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c];
+    });
+  }
+  function call(sub, body) {
+    var opt = { headers: { "X-Requested-With": "dispatch-console" } };
+    if (body) {
+      opt.method = "POST";
+      opt.headers["Content-Type"] = "application/json";
+      opt.body = JSON.stringify(body);
+    }
+    return fetch("/api/konka/" + sub, opt).then(function (r) { return r.json(); })
+      .catch(function (e) { return { ok: false, message: "请求失败：" + e }; });
+  }
+  function banner(kind, msg) {
+    el("kkBanner").className = "banner hg-banner" + (msg ? " show " + kind : "");
+    el("kkBanner").textContent = msg || "";
+  }
+  function setAccounts(list) {
+    if (!list) return;
+    accounts = list;
+    var text = { online: "已登录", expired: "登录已过期", nologin: "未登录" };
+    el("kkAccounts").innerHTML = accounts.map(function (a) {
+      var waiting = a.loginState === "waiting";
+      return '<span class="hg-acc ' + esc(a.status) + '"><span class="dot"></span>' + esc(a.name) + "：" +
+        (waiting ? "等待登录" : text[a.status] || esc(a.status)) + '</span><button class="btn-ghost btn-sm" type="button" data-login="' +
+        esc(a.key) + '"' + (waiting ? " disabled" : "") + ">" + (a.status === "online" ? "重新登录" : "登录") + "</button>";
+    }).join("");
+    el("kkAccChips").innerHTML = accounts.map(function (a) {
+      if (picked[a.key] === undefined) picked[a.key] = true;
+      return '<label class="chip' + (picked[a.key] ? " on" : "") + '"><input type="checkbox" data-acc="' + esc(a.key) + '"' +
+        (picked[a.key] ? " checked" : "") + ">" + esc(a.name) + "</label>";
+    }).join("");
+    clearTimeout(pollTimer);
+    if (accounts.some(function (a) { return a.loginState === "waiting"; })) pollTimer = setTimeout(pollLogin, 2000);
+  }
+  function pollLogin() {
+    var before = {};
+    accounts.forEach(function (a) { before[a.key] = a.loginState; });
+    call("accounts").then(function (d) {
+      if (!d.ok) { pollTimer = setTimeout(pollLogin, 5000); return; }
+      setAccounts(d.accounts);
+      accounts.forEach(function (a) {
+        if (before[a.key] === "waiting" && a.loginState !== "waiting") {
+          banner(a.loginState === "ok" ? "success" : "error", a.name + "：" + a.loginMessage);
+        }
+      });
+    });
+  }
+  function qty(real, plan, digits) {
+    function show(v) { return String(Number(Number(v || 0).toFixed(digits))); }
+    var s = show(real);
+    if (Math.abs(real - plan) < 0.005) return s;
+    return s + '<div class="muted">计划 ' + show(plan) + "</div>";
+  }
+  function render() {
+    if (state.empty) return;
+    var rows = state.rows || [];
+    el("kkStrip").innerHTML = "<span>" + esc(state.start) + " 至 " + esc(state.end) + "，查询于 " + esc(state.queriedAt) + "</span>" +
+      state.results.map(function (r) {
+        if (!r.ok) return '<span class="hg-acc error"><span class="dot"></span>' + esc(r.name + "：" + r.message) + "</span>";
+        var wait = rows.filter(function (x) { return x._account === r.key && x._stage === "confirm"; }).length;
+        return '<span class="hg-acc online"><span class="dot"></span>' + esc(r.name) + "：" + r.count + " 车" +
+          (wait ? "，其中 " + wait + " 车待人工确认" : "") + "</span>";
+      }).join("");
+    el("kkBody").innerHTML = rows.map(function (r) {
+      return "<tr><td>" + esc(r["账号"]) + '</td><td class="col-status">' + (r._stage === "departed" ? "已发车" : "待人工确认") +
+        (r._note ? '<div class="hg-held-tip">' + esc(r._note) + "</div>" : "") +
+        "</td><td>" + (esc(r["发车时间"]) || "无") + "</td><td>" + (esc(r["装车时间"]) || "无") + "</td><td>" + (esc(r["车牌号"]) || "无") +
+        (r["换车前车牌"] && r["换车前车牌"] !== r["车牌号"] ? '<div class="muted">原 ' + esc(r["换车前车牌"]) + "</div>" : "") +
+        "</td><td>" + esc(r["司机名字"]) + "</td><td>" + esc(r["电话"]) + "</td><td>" + esc((r["品类"] || []).join("、")) +
+        '</td><td style="text-align:right">' + qty(r["台数"], r["计划台数"], 0) + '</td><td style="text-align:right">' +
+        qty(r["体积"], r["计划体积"], 2) + '</td><td style="text-align:right">' + esc(r["重量"]) + "</td><td>" + esc(r["发货仓库"]) +
+        '</td><td class="col-cust">' + r["客户"].map(function (c) { return "<div>" + esc(c["客户"]) + "　" + esc(c["地址"]) + "</div>"; }).join("") +
+        "</td><td>" + esc(r["单号"]) + "</td></tr>";
+    }).join("") || '<tr><td colspan="14" class="empty-cell">' + (state.complete ? "这段时间没有发货记录" : "有账号没有查到数据，请看上方提示") + "</td></tr>";
+  }
+  function show(d) { state = d; setAccounts(d.accounts); render(); }
+
+  el("kkAccounts").addEventListener("click", function (e) {
+    var key = e.target.getAttribute("data-login");
+    if (!key) return;
+    call("login", { account: key }).then(function (d) { banner(d.ok ? "warn" : "error", d.message); setAccounts(d.accounts); });
+  });
+  el("kkAccChips").addEventListener("change", function (e) {
+    picked[e.target.getAttribute("data-acc")] = e.target.checked;
+    setAccounts(accounts);
+  });
+  el("kkBtnQuery").addEventListener("click", function () {
+    var keys = accounts.filter(function (a) { return picked[a.key]; }).map(function (a) { return a.key; });
+    if (busy) return;
+    if (!keys.length) { banner("error", "请至少选择一个账号"); return; }
+    busy = true;
+    this.disabled = true;
+    var btn = this;
+    banner("warn", "正在查询…");
+    call("query", { start: el("kkStart").value, end: el("kkEnd").value, accounts: keys }).then(function (d) {
+      busy = false;
+      btn.disabled = false;
+      if (!d.ok) { banner("error", d.message); return; }
+      banner(d.complete ? "" : "error", d.complete ? "" : "本轮数据不完整，请看下方账号提示");
+      show(d);
+    });
+  });
+
+  var now = new Date();
+  function day(d) { return d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2); }
+  el("kkEnd").value = day(now);
+  el("kkStart").value = day(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6));
+  call("state").then(function (d) { if (d.ok) show(d); else banner("error", d.message); });
 })();
 </script>
 </body>

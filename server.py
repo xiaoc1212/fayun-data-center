@@ -69,6 +69,14 @@ try:
 except Exception as _hg_exc:  # 模块缺失时安得功能照常运行
     HENGAN_CONSOLE = None
     _HENGAN_IMPORT_ERR = str(_hg_exc)
+
+# 康佳 / 新飞：同一平台的两个账号，目前只展示，不发送
+try:
+    import konka_console as KONKA_CONSOLE
+    _KONKA_IMPORT_ERR = ""
+except Exception as _kk_exc:
+    KONKA_CONSOLE = None
+    _KONKA_IMPORT_ERR = str(_kk_exc)
 CARRIER_CODE = "HC000870"
 EXPORT_DIR = os.path.join(CACHE_DIR, "exports")
 META_PATH = os.path.join(CACHE_DIR, "meta.json")
@@ -3739,7 +3747,7 @@ def get_wecom_cfg():
 
 # ---------------- 分群推送（v3.41） ----------------
 # 规则：按「平台 + 服务平台关键词」把每车信息发到对应企业微信群；分群启用后未绑定的分群不发（避免发错群），绑定后自动补发。
-PLATFORM_LABELS = {"annto": "安得", "hengan": "恒安", "*": "全部平台", "": "全部平台"}
+PLATFORM_LABELS = {"annto": "安得", "hengan": "恒安", "konka": "康佳/新飞", "*": "全部平台", "": "全部平台"}
 
 
 def get_routes():
@@ -3882,6 +3890,8 @@ def sanitize_routes(raw):
             pf = "annto"
         elif pf in ("恒安", "hengan", "HENGAN"):
             pf = "hengan"
+        elif pf in ("康佳", "新飞", "康佳/新飞", "konka"):
+            pf = "konka"
         elif pf in ("*", "全部", "所有", ""):
             pf = "*" if pf in ("*", "全部", "所有") else "annto"
         else:
@@ -5619,6 +5629,10 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_hengan_get(parsed)
             return
 
+        if path.startswith("/api/konka/"):
+            self._handle_konka("GET", path)
+            return
+
         if path.startswith("/files/"):
             name = urllib.parse.unquote(path[len("/files/"):])
             safe = os.path.basename(name)
@@ -5666,8 +5680,27 @@ class Handler(BaseHTTPRequestHandler):
             self._handle_send()
         elif path.startswith("/api/hengan/"):
             self._handle_hengan_post(path[len("/api/hengan/"):])
+        elif path.startswith("/api/konka/"):
+            self._handle_konka("POST", path)
         else:
             self._send_json({"ok": False, "message": "Not Found"}, 404)
+
+    # ----- 康佳 / 新飞（独立模块 konka_console，只读展示） -----
+    def _handle_konka(self, method, path):
+        if KONKA_CONSOLE is None:
+            self._send_json({"ok": False, "message": "康佳模块未加载：%s" % _KONKA_IMPORT_ERR}, 500)
+            return
+        sub = path[len("/api/konka/"):].strip("/")
+        body = self._read_json() if method == "POST" else {}
+        if body is None:
+            self._send_json({"ok": False, "message": "请求参数格式错误"}, 400)
+            return
+        try:
+            code, obj = KONKA_CONSOLE.handle_get(sub) if method == "GET" else KONKA_CONSOLE.handle_post(sub, body)
+        except Exception as exc:
+            log("konka %s %s error: %s" % (method, sub, exc))
+            code, obj = 500, {"ok": False, "message": "康佳接口错误：%s" % exc}
+        self._send_json(obj, code)
 
     # ----- 恒安业务（独立模块 hengan_console，与安得数据/信息栏互不影响） -----
     def _handle_hengan_get(self, parsed):
@@ -6000,6 +6033,8 @@ def main():
     server.daemon_threads = True
 
     SERVICE.start()
+    if KONKA_CONSOLE is not None:
+        KONKA_CONSOLE.start(log)
     if HENGAN_CONSOLE is not None:
         try:
             HENGAN_CONSOLE.start(send_one=hengan_send_one, notify_markdown=(lambda md: notify_markdown(md, platform="hengan")), log=log,
