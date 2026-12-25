@@ -1,0 +1,23 @@
+# 运行缓存 / 日志 / 登录态 / 本地状态，不入库
+.cache/
+__pycache__/
+*.pyc
+*.pyo
+*.log
+cookies.json
+*.bak
+*.bak-*
+
+# 恒安账号会话（含 token，不入库）
+accounts.json
+# 恒安浏览器目录（登录态）
+profiles/
+
+# 多账号 Cookie（含账号凭据，不入库）
+cookies*.json
+
+# 本机配置（含企业微信密钥）与导出文件
+config.json
+config.json.tmp
+pylibs/
+导出/

@@ -1,0 +1,132 @@
+{
+  "port": 8765,
+  "localExportDir": "",
+  "excludeSites": [],
+  "excelOnlySites": [
+    "佛山基干中心"
+  ],
+  "autoSendExcludeSites": [],
+  "driverPlateSites": [
+    "芜湖清水基干中心"
+  ],
+  "excelOnlyDispatched": true,
+  "wecom": {
+    "botId": "",
+    "secret": "",
+    "webhookUrl": "",
+    "defaultGroupChatId": "",
+    "defaultGroupName": "",
+    "lastGroupChatId": "",
+    "lastGroupAt": "",
+    "allowedUserIds": [],
+    "sendFiles": [
+      "zip"
+    ],
+    "routes": [
+      {
+        "groupName": "恒安测试",
+        "platform": "hengan",
+        "sites": [
+          "*"
+        ],
+        "chatId": "",
+        "isDefault": false
+      },
+      {
+        "groupName": "无锡测试",
+        "platform": "annto",
+        "sites": [
+          "无锡"
+        ],
+        "chatId": "",
+        "isDefault": false
+      },
+      {
+        "groupName": "芜湖合肥测试",
+        "platform": "annto",
+        "sites": [
+          "芜湖",
+          "合肥",
+          "滁州"
+        ],
+        "chatId": "",
+        "isDefault": true
+      },
+      {
+        "groupName": "武汉测试",
+        "platform": "annto",
+        "sites": [
+          "武汉",
+          "重庆"
+        ],
+        "chatId": "",
+        "isDefault": false
+      }
+    ],
+    "knownGroups": {}
+  },
+  "dailyPush": {
+    "enabled": false,
+    "mode": "interval",
+    "intervalMinutes": 120,
+    "time": "06:30",
+    "range": "last3d",
+    "includePending": false,
+    "statusCodes": [],
+    "notifyWhenEmpty": true
+  },
+  "cookie": {
+    "refreshEveryHours": 4.0,
+    "probeEveryMinutes": 30.0
+  },
+  "accounts": [
+    {
+      "id": "main",
+      "name": "青岛青佳物流",
+      "cookiesFile": "cookies.json",
+      "carriers": [
+        "HC000870"
+      ],
+      "enabled": true,
+      "refresh": "ego",
+      "browserProfile": "",
+      "browserPort": 9333,
+      "sites": [],
+      "destCities": []
+    },
+    {
+      "id": "zhilian",
+      "name": "青岛智链顺达",
+      "cookiesFile": "cookies.b.json",
+      "carriers": [
+        "HC2201855847",
+        "HC24113552"
+      ],
+      "enabled": true,
+      "refresh": "chrome-cdp",
+      "browserProfile": "",
+      "browserPort": 9333,
+      "sites": [
+        "无锡基干中心"
+      ],
+      "destCities": [
+        "武汉市",
+        "仙桃市",
+        "潜江市",
+        "天门市",
+        "孝感市",
+        "鄂州市",
+        "咸宁市",
+        "黄冈市",
+        "黄石市",
+        "徐州市",
+        "宿迁市",
+        "盐城市",
+        "淮安市",
+        "连云港市",
+        "扬州市",
+        "泰州市"
+      ]
+    }
+  ]
+}

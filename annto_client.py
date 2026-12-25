@@ -1,0 +1,912 @@
+# -*- coding: utf-8 -*-
+"""安得数字化运营平台 · 发车单查询接口客户端（直连 HTTP，不依赖浏览器模拟点击）
+
+鉴权方式：复用从已登录浏览器导出的 Cookie（apmUser / MAS_TGC / midea_auth / JSESSIONID）。
+数据获取：直接 POST 安得查询接口（与网页内部请求一致），按页拉取全部发车单。
+"""
+import datetime
+import json
+import os
+import random
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import uuid
+
+import runtime_env
+
+runtime_env.add_libs_path()
+
+try:
+    import requests
+except Exception as _exc:  # pragma: no cover
+    requests = None
+    _REQ_IMPORT_ERR = _exc
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+CACHE_DIR = os.path.join(BASE_DIR, ".cache")
+COOKIES_PATH = os.path.join(BASE_DIR, "cookies.json")
+
+API_URL = "https://anapi.annto.com/api-antms/query/dispatch/queryByPage"
+# 发车单「商品维度」明细（同发车单详情页同一接口）：返回该派车单下每个商品行，
+# 带仓库 whName、事业部分类 itemClassName、实发数量 actQty、实发体积 loadedVolume。
+ITEM_URL = "https://anapi.annto.com/api-antms/query/dispatch/queryItemList"
+PAGE_URL = "https://el.annto.com/#/microLsp/performance/dispatch-order"
+CARRIER_CODE = "HC000870"
+API_HOST = "anapi.annto.com"
+
+UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36")
+
+# 安得账号池：每个账号一个独立 Cookie 文件 + 负责的承运商编码列表（多账号查询时按承运商分开取数，互不覆盖凭据）
+# refresh: "ego" 通过 ego lite 已登录页面读 Cookie；"chrome-cdp" 从独立 Chrome 窗口（独立配置目录）读 Cookie
+DEFAULT_ACCOUNT_SPECS = [
+    {"id": "main", "name": "青岛青佳物流", "cookiesFile": "cookies.json", "carriers": [CARRIER_CODE],
+     "enabled": True, "refresh": "ego", "browserProfile": "", "browserPort": 9333},
+]
+
+
+def normalize_carriers(carriers):
+    out = []
+    for c in (carriers or []):
+        s = str(c or "").strip()
+        if s and s not in out:
+            out.append(s)
+    return out or [CARRIER_CODE]
+
+
+def normalize_str_list(v):
+    """把字符串或列表规整成去重后的非空子串列表（支持逗号/顿号/换行分隔的字符串）。"""
+    if v is None:
+        return []
+    if isinstance(v, str):
+        v = v.replace("，", ",").replace("、", ",").replace("；", ",").replace(";", ",").replace("\n", ",").split(",")
+    out = []
+    for x in (v or []):
+        t = str(x or "").strip()
+        if t and t not in out:
+            out.append(t)
+    return out
+
+
+def normalize_account_specs(specs):
+    """把配置里的 accounts 规整成标准结构（至少保留一个主账号）。"""
+    out = []
+    seen = set()
+    for sp in (specs or []):
+        if not isinstance(sp, dict):
+            continue
+        aid = str(sp.get("id") or "").strip() or ("acc%d" % (len(out) + 1))
+        if aid in seen:
+            continue
+        seen.add(aid)
+        refresh = str(sp.get("refresh") or "").strip().lower()
+        if refresh not in ("ego", "chrome-cdp"):
+            refresh = "ego" if aid == "main" else "chrome-cdp"
+        try:
+            port = int(sp.get("browserPort") or 9333)
+        except Exception:
+            port = 9333
+        out.append({
+            "id": aid,
+            "name": str(sp.get("name") or aid).strip(),
+            "cookiesFile": str(sp.get("cookiesFile") or ("cookies.%s.json" % aid)).strip(),
+            "carriers": normalize_carriers(sp.get("carriers")),
+            "enabled": bool(sp.get("enabled", True)),
+            "refresh": refresh,
+            "browserProfile": str(sp.get("browserProfile") or "").strip(),
+            "browserPort": port,
+            # 账号级数据范围（空 = 不过滤）：
+            #   sites      - 只取这些服务平台（如 无锡基干中心）
+            #   destCities - 只取送货地在该城市名单内的单（按 收货城市/区县/详细地址 匹配）
+            "sites": normalize_str_list(sp.get("sites")),
+            "destCities": normalize_str_list(sp.get("destCities")),
+        })
+    if not out:
+        out = [dict(x) for x in DEFAULT_ACCOUNT_SPECS]
+    if not any(x["id"] == "main" for x in out):
+        out.insert(0, dict(DEFAULT_ACCOUNT_SPECS[0]))
+    return out
+
+
+class AnntoError(Exception):
+    def __init__(self, message, need_login=False):
+        super().__init__(message)
+        self.need_login = need_login
+
+
+class AnntoClient:
+    """直连发车单查询接口的客户端（线程安全）。"""
+
+    def __init__(self, cookies_path=COOKIES_PATH, carriers=None, account_id="main", account_name="",
+                 sites=None, dest_cities=None):
+        self._lock = threading.RLock()
+        self.cookies_path = cookies_path
+        self.account_id = str(account_id or "main")
+        self.account_name = str(account_name or "")
+        self.carriers = normalize_carriers(carriers)
+        self.sites = normalize_str_list(sites)
+        self.dest_cities = normalize_str_list(dest_cities)
+        self._cookies = []
+        self._meta = {}
+        self._api_lock = threading.Lock()
+        self._last_call_ts = 0.0
+        self.min_interval = 1.0  # 接口调用间隔下限（秒）
+        self.max_interval = 2.0  # 接口调用间隔上限（秒）：每次请求前在 1.0~2.0 秒之间随机等待，避免固定节奏
+        self.load()
+
+    # ---------- cookie 管理 ----------
+    def load(self):
+        with self._lock:
+            if not os.path.exists(self.cookies_path):
+                self._cookies = []
+                self._meta = {}
+                return
+            try:
+                with open(self.cookies_path, "r", encoding="utf-8") as f:
+                    raw = json.load(f)
+            except Exception:
+                self._cookies = []
+                self._meta = {}
+                return
+            if isinstance(raw, dict):
+                self._cookies = raw.get("cookies") or []
+                self._meta = {k: v for k, v in raw.items() if k != "cookies"}
+            elif isinstance(raw, list):
+                self._cookies = raw
+                self._meta = {}
+
+    def save(self, cookies, source="manual"):
+        with self._lock:
+            self._cookies = cookies or []
+            self._meta = {
+                "savedAt": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "source": source,
+            }
+            data = dict(self._meta)
+            data["cookies"] = self._cookies
+            tmp = self.cookies_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, self.cookies_path)
+
+    def cookie_header(self):
+        """组装适用于 anapi.annto.com 的 Cookie 请求头。"""
+        with self._lock:
+            cookies = list(self._cookies)
+        now = time.time()
+        parts = []
+        for c in cookies:
+            name = str(c.get("name") or "").strip()
+            value = str(c.get("value") or "")
+            if not name:
+                continue
+            host = API_HOST
+            domain = str(c.get("domain") or "").lstrip(".").lower()
+            if domain and not (host == domain or host.endswith("." + domain)):
+                continue
+            expires = c.get("expires") or c.get("expiresAt") or 0
+            try:
+                expires = float(expires)
+            except Exception:
+                expires = 0
+            if 0 < expires < now:
+                continue
+            parts.append("%s=%s" % (name, value))
+        return "; ".join(parts)
+
+    def cookie_summary(self):
+        """给前端展示的 Cookie 状态摘要（不含明文值）。"""
+        with self._lock:
+            cookies = list(self._cookies)
+            meta = dict(self._meta)
+        now = time.time()
+        items = []
+        expiries = []
+        for c in cookies:
+            name = str(c.get("name") or "")
+            expires = c.get("expires") or 0
+            try:
+                expires = float(expires)
+            except Exception:
+                expires = 0
+            expired = bool(0 < expires < now)
+            if 0 < expires:
+                expiries.append(expires)
+            items.append({
+                "name": name,
+                "domain": c.get("domain") or "",
+                "expired": expired,
+                "expiresAt": (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(expires)) if expires > 0 else ""),
+            })
+        earliest = min(expiries) if expiries else 0
+        return {
+            "savedAt": meta.get("savedAt", ""),
+            "source": meta.get("source", ""),
+            "count": len(cookies),
+            "hasHeader": bool(self.cookie_header()),
+            "earliestExpiresAt": (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(earliest)) if earliest else ""),
+            "earliestExpiresInSec": (int(earliest - now) if earliest else -1),
+            "cookies": items,
+        }
+
+    def import_cookie_string(self, cookie_text):
+        """导入手工粘贴的 Cookie 字符串，如 apmUser=xx; MAS_TGC=yy; ..."""
+        cookie_text = (cookie_text or "").strip()
+        if cookie_text.lower().startswith("cookie:"):
+            cookie_text = cookie_text[7:].strip()
+        pairs = []
+        for seg in cookie_text.replace("\n", ";").split(";"):
+            seg = seg.strip()
+            if not seg or "=" not in seg:
+                continue
+            name, value = seg.split("=", 1)
+            name = name.strip()
+            if name:
+                pairs.append({"name": name, "value": value.strip(), "domain": ".annto.com",
+                              "path": "/", "expires": 0})
+        if not pairs:
+            raise AnntoError("未解析到有效的 Cookie 键值对")
+        self.save(pairs, source="manual")
+        return len(pairs)
+
+    # ---------- 请求 ----------
+    def _headers(self):
+        cookie = self.cookie_header()
+        if not cookie:
+            raise AnntoError("尚未配置登录凭据（Cookie），请先刷新登录凭据", need_login=True)
+        return {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/plain, */*",
+            "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+            "sec-ch-ua": '"Google Chrome";v="158", "Chromium";v="158", "Not_A Brand";v="24"',
+            "sec-ch-ua-mobile": "?0",
+            "sec-ch-ua-platform": '"Windows"',
+            "Sec-Fetch-Site": "same-site",
+            "Sec-Fetch-Mode": "cors",
+            "Sec-Fetch-Dest": "empty",
+            "Priority": "u=1, i",
+            "tenantCode": "annto",
+            "Origin": "https://el.annto.com",
+            "Referer": "https://el.annto.com/",
+            "User-Agent": UA,
+            "X-Device-Info": "%7B%22webUrl%22%3A%22https%3A%2F%2Fel.annto.com%2F%23%2FmicroLsp%2Fperformance%2Fdispatch-order%22%7D",
+            "Cookie": cookie,
+        }
+
+    def _post(self, payload, timeout=30, url=None):
+        """带节流与限流重试的接口请求。"""
+        if requests is None:
+            raise AnntoError("缺少 requests 依赖：%s" % _REQ_IMPORT_ERR)
+        last_err = None
+        for attempt in range(4):
+            with self._api_lock:
+                gap = time.time() - self._last_call_ts
+                # 1~2 秒随机抖动，翻页/重试都不固定节奏
+                target = random.uniform(self.min_interval, self.max_interval)
+                if gap < target:
+                    time.sleep(target - gap)
+                self._last_call_ts = time.time()
+            try:
+                data = self._post_once(payload, timeout, url=url or API_URL)
+                return data
+            except AnntoError as exc:
+                msg = str(exc)
+                last_err = exc
+                if exc.need_login:
+                    raise
+                # 触发平台频率限制：稍等后重试
+                if ("频繁" in msg or "稍后" in msg) and attempt < 3:
+                    time.sleep(1.5 + attempt * 1.0)
+                    continue
+                raise
+        raise last_err
+
+    def _post_once(self, payload, timeout=30, url=None):
+        try:
+            resp = requests.post(url or API_URL, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+                                 headers=self._headers(), timeout=timeout)
+        except Exception as exc:
+            raise AnntoError("请求安得接口失败：%s" % exc)
+        if resp.status_code in (401, 403):
+            raise AnntoError("登录凭据已失效（HTTP %d）" % resp.status_code, need_login=True)
+        if resp.status_code != 200:
+            raise AnntoError("安得接口返回异常（HTTP %d）" % resp.status_code)
+        text = resp.text or ""
+        try:
+            data = resp.json()
+        except Exception:
+            if "<html" in text.lower() or "login" in text.lower():
+                raise AnntoError("登录凭据已失效或接口被重定向到登录页", need_login=True)
+            raise AnntoError("安得接口返回了无法解析的内容")
+        if not isinstance(data, dict):
+            raise AnntoError("安得接口返回格式异常")
+        code = str(data.get("code"))
+        if code not in ("0", "200"):
+            msg = str(data.get("msg") or data.get("errMsg") or data.get("message") or "接口返回异常")
+            need_login = any(k in msg for k in ("登录", "认证", "token", "Token", "权限", "未授权", "鉴权"))
+            raise AnntoError("安得接口返回错误：%s（code=%s）" % (msg, code), need_login=need_login)
+        return data
+
+    def probe(self):
+        """探测登录凭据是否有效。返回 (ok, message)。"""
+        today = datetime.date.today()
+        start = today.strftime("%Y-%m-%d 00:00:00")
+        end = today.strftime("%Y-%m-%d 23:59:59")
+        try:
+            data = self._post({"pageSize": 1, "pageNo": 1, "param": {
+                "createTimeStart": start, "createTimeEnd": end, "carrierCodeList": list(self.carriers)}}, timeout=20)
+            data.get("data") or {}
+            return True, "凭据有效"
+        except AnntoError as exc:
+            return False, str(exc)
+        except Exception as exc:
+            return False, str(exc)
+
+    def row_in_scope(self, r):
+        """账号级数据范围过滤：sites（服务平台）/ dest_cities（送货地级市）任一配置即生效；空则全部通过。"""
+        if self.sites:
+            site = str(r.get("siteName") or "").strip()
+            if not any((w == site) or (w in site) or (site and site in w) for w in self.sites):
+                return False
+        if self.dest_cities:
+            city_txt = str(r.get("receiverCityName") or "") + " " + str(r.get("receiverDistrictName") or "")
+            addr = str(r.get("receiverDetailAddr") or "")
+            hit = False
+            for c in self.dest_cities:
+                core = c[:-1] if (c.endswith("市") and len(c) > 2) else c
+                if not core:
+                    continue
+                if core in city_txt or ((core + "市") in addr) or (core + "县" in addr):
+                    hit = True
+                    break
+            if not hit:
+                return False
+        return True
+
+    def query_by_page(self, start_dt, end_dt, page_size=100, max_pages=200, extra_param=None):
+        """按创建时间区间翻页查询全部发车单记录（可带与网页一致的筛选条件）。返回 list[dict]。"""
+        all_rows = []
+        seen_ids = set()
+        for page_no in range(1, max_pages + 1):
+            param = {
+                "createTimeStart": start_dt,
+                "createTimeEnd": end_dt,
+            }
+            if extra_param:
+                for k, v in extra_param.items():
+                    if k == "carrierCodeList":
+                        continue
+                    if v is None or v == "" or v == []:
+                        continue
+                    param[k] = v
+            # 强制只查本账号负责的承运商（写在 extra 之后，任何调用方都无法覆盖或去掉）
+            param["carrierCodeList"] = list(self.carriers)
+            data = self._post({
+                "pageSize": page_size,
+                "pageNo": page_no,
+                "param": param,
+            })
+            d = data.get("data") or {}
+            rows = d.get("list") or []
+            if not rows:
+                break
+            new_count = 0
+            for r in rows:
+                # 防御：返回记录若带承运商编码且不是本承运商，直接丢弃（不进入后续处理）
+                rc = str(r.get("carrierCode") or "").strip()
+                if rc and rc not in self.carriers:
+                    continue
+                rid = r.get("id") or r.get("dispatchNo")
+                if rid is not None:
+                    if rid in seen_ids:
+                        continue
+                    seen_ids.add(rid)
+                new_count += 1
+                # 账号级范围过滤（如 无锡基干中心 + 报价表城市）：不影响翻页，仅决定是否收入结果
+                if not self.row_in_scope(r):
+                    continue
+                all_rows.append(r)
+            if len(rows) < page_size or new_count == 0:
+                break
+        return all_rows
+
+    def query_items(self, dispatch_no, timeout=30):
+        """查询一张派车单（CP 单号）的商品维度明细（只读）。返回 list[dict]。"""
+        cp = str(dispatch_no or "").strip()
+        if not cp:
+            return []
+        data = self._post({"dispatchNo": cp}, timeout=timeout, url=ITEM_URL)
+        rows = data.get("data")
+        return rows if isinstance(rows, list) else []
+
+
+# ---------------- 通过 ego lite 刷新登录 Cookie（仅取 Cookie，不做点击操作） ----------------
+
+def find_ego():
+    cands = []
+    env = os.environ.get("EGO_BROWSER_PATH")
+    if env:
+        cands.append(env)
+    local = os.environ.get("LOCALAPPDATA") or ""
+    if local:
+        cands.append(os.path.join(local, "Citro Labs", "ego lite", "Application", "Current", "ego-browser.exe"))
+    cands.append(os.path.join("C:\\Program Files", "Citro Labs", "ego lite", "Application", "Current", "ego-browser.exe"))
+    cands.append(os.path.join("C:\\Program Files (x86)", "Citro Labs", "ego lite", "Application", "Current", "ego-browser.exe"))
+    cands.append(os.path.join(os.path.expanduser("~"), ".local", "share", "ego", "active_version_dir", "ego-browser.exe"))
+    w = shutil.which("ego-browser")
+    if w:
+        cands.append(w)
+    for c in cands:
+        try:
+            if c and os.path.exists(c):
+                return c
+        except Exception:
+            continue
+    return None
+
+
+_COOKIE_JS = r'''
+const fs = await import("node:fs/promises");
+const OUT = __OUT__;
+const NAME = "更新登录Cookie";
+const res = { ok: false, needLogin: false, cookies: [], message: "" };
+let task = null;
+try {
+  try { task = await useTaskSpace(NAME); }
+  catch (e1) {
+    try { task = await takeOverTaskSpace(NAME); }
+    catch (e2) { task = await createTaskSpace(NAME); }
+  }
+  let page;
+  try { page = task.page("p1"); } catch (e) { page = task.userPage ? task.userPage() : task.page("p1"); }
+  await page.goto("https://el.annto.com/#/microLsp/performance/dispatch-order");
+  try {
+    await page.waitForFunction(
+      () => location.hash.includes("login") || document.body.innerText.trim().length > 20,
+      undefined, { timeout: 45000 }
+    );
+  } catch (e) {}
+  const url = await page.url();
+  if (url.includes("/login")) {
+    res.needLogin = true;
+    res.message = "登录态已失效，需要在 ego lite 窗口中重新登录";
+  } else {
+    try { await page.waitForFunction(() => /\u5171\s*\d+\s*\u6761/.test(document.body.innerText), undefined, { timeout: 15000 }); } catch (e) {}
+    await page.events();
+    await page.cdp("Network.enable");
+    const all = await page.cdp("Network.getAllCookies");
+    res.cookies = (all.cookies || []).filter(c => /annto/i.test(c.domain));
+    res.ok = res.cookies.length > 0;
+    if (!res.ok) res.message = "未读取到安得域 Cookie";
+  }
+  await fs.writeFile(OUT, JSON.stringify(res), "utf8");
+  if (task) {
+    try { if (res.needLogin) await task.handOff(); else await task.finish({ keep: [] }); } catch (e) {}
+  }
+} catch (err) {
+  res.message = String((err && err.message) || err);
+  try { await fs.writeFile(OUT, JSON.stringify(res), "utf8"); } catch (e) {}
+}
+'''
+
+
+def refresh_cookies_via_ego(client, timeout=150):
+    """打开 ego lite 的已登录页面，导出最新 Cookie 并保存到 client。
+
+    返回 dict: {ok, needLogin, message, count}
+    """
+    ego = find_ego()
+    if not ego:
+        return {"ok": False, "needLogin": False, "message": "未找到 ego lite（ego-browser.exe）", "count": 0}
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    out_path = os.path.join(CACHE_DIR, "cookie_refresh_%s.json" % uuid.uuid4().hex[:8])
+    script = _COOKIE_JS.replace("__OUT__", json.dumps(out_path.replace("\\", "/")))
+    try:
+        proc = subprocess.run([ego, "nodejs"], input=script, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", timeout=timeout, cwd=BASE_DIR)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "needLogin": False, "message": "刷新登录凭据超时", "count": 0}
+    except Exception as exc:
+        return {"ok": False, "needLogin": False, "message": "调用 ego lite 失败：%s" % exc, "count": 0}
+    if not os.path.exists(out_path):
+        detail = ((proc.stderr or "") + " " + (proc.stdout or "")).strip()[-300:]
+        return {"ok": False, "needLogin": False, "message": "刷新登录凭据无返回" + ("：" + detail if detail else ""), "count": 0}
+    try:
+        with open(out_path, "r", encoding="utf-8") as f:
+            res = json.load(f)
+    except Exception as exc:
+        return {"ok": False, "needLogin": False, "message": "读取刷新结果失败：%s" % exc, "count": 0}
+    finally:
+        try:
+            os.remove(out_path)
+        except OSError:
+            pass
+    if res.get("needLogin"):
+        return {"ok": False, "needLogin": True, "message": res.get("message") or "登录态已失效，需要在 ego lite 窗口中重新登录", "count": 0}
+    if not res.get("ok"):
+        return {"ok": False, "needLogin": False, "message": res.get("message") or "刷新登录凭据失败", "count": 0}
+    cookies = res.get("cookies") or []
+    client.save(cookies, source="ego")
+    return {"ok": True, "needLogin": False, "message": "登录凭据已更新（%d 条）" % len(cookies), "count": len(cookies)}
+
+
+# ---------------- 独立 Chrome 窗口（专用配置目录）读取 Cookie：用于第二个账号，互不干扰主账号 ----------------
+
+CDP_SKIP_ARGS = ["--no-first-run", "--no-default-browser-check", "--remote-allow-origins=*"]
+
+
+def find_chrome():
+    """定位本机 Chrome（找不到时退回 Edge）。"""
+    cands = []
+    env = os.environ.get("CHROME_PATH")
+    if env:
+        cands.append(env)
+    pf = os.environ.get("ProgramFiles") or r"C:/Program Files"
+    pf86 = os.environ.get("ProgramFiles(x86)") or r"C:/Program Files (x86)"
+    local = os.environ.get("LOCALAPPDATA") or ""
+    cands.append(os.path.join(pf, "Google", "Chrome", "Application", "chrome.exe"))
+    cands.append(os.path.join(pf86, "Google", "Chrome", "Application", "chrome.exe"))
+    if local:
+        cands.append(os.path.join(local, "Google", "Chrome", "Application", "chrome.exe"))
+    cands.append(os.path.join(pf, "Microsoft", "Edge", "Application", "msedge.exe"))
+    cands.append(os.path.join(pf86, "Microsoft", "Edge", "Application", "msedge.exe"))
+    for c in cands:
+        try:
+            if c and os.path.exists(c):
+                return c
+        except Exception:
+            continue
+    return None
+
+
+def _cdp_alive(port, timeout=2):
+    try:
+        r = requests.get("http://127.0.0.1:%d/json/version" % int(port), timeout=timeout)
+        return r.status_code == 200
+    except Exception:
+        return False
+
+
+def ensure_cdp_browser(profile_dir, port=9333, url=PAGE_URL, wait=22):
+    """若独立 Chrome 没在跑则用同一个配置目录重新拉起（保留上次登录态）；返回是否已可连接。"""
+    if not profile_dir:
+        return False
+    if _cdp_alive(port):
+        return True
+    chrome = find_chrome()
+    if not chrome:
+        return False
+    try:
+        os.makedirs(profile_dir, exist_ok=True)
+        args = [chrome, "--user-data-dir=%s" % profile_dir, "--remote-debugging-port=%d" % int(port)] + CDP_SKIP_ARGS + \
+               ["--new-window", url]
+        flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        subprocess.Popen(args, creationflags=flags, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True)
+    except Exception:
+        return False
+    deadline = time.time() + wait
+    while time.time() < deadline:
+        if _cdp_alive(port):
+            time.sleep(1.5)
+            return True
+        time.sleep(0.6)
+    return False
+
+
+def _pick_annto_target(port, timeout=5):
+    r = requests.get("http://127.0.0.1:%d/json" % int(port), timeout=timeout)
+    targets = r.json() or []
+    pages = [t for t in targets if t.get("type") == "page"]
+    pages.sort(key=lambda t: (0 if "annto" in (t.get("url") or "") else 1))
+    return pages[0] if pages else None
+
+
+def read_cookies_via_cdp(port=9333, reload_page=True, timeout=25):
+    """连接独立 Chrome 的调试端口，读取安得域 Cookie（不点击页面、不输入任何账号密码）。
+    返回 {ok, needLogin, cookies, pageUrl, message}。"""
+    if not _cdp_alive(port):
+        return {"ok": False, "needLogin": False, "cookies": [], "pageUrl": "",
+                "message": "独立浏览器未运行（调试端口 %d 无响应）" % int(port)}
+    try:
+        import websocket  # websocket-client（放在 pylibs 目录）
+    except Exception as exc:
+        return {"ok": False, "needLogin": False, "cookies": [], "pageUrl": "",
+                "message": "缺少 websocket-client 依赖：%s" % exc}
+    tgt = None
+    deadline = time.time() + 8
+    while time.time() < deadline:
+        try:
+            tgt = _pick_annto_target(port)
+            if tgt:
+                break
+        except Exception:
+            pass
+        time.sleep(0.5)
+    if not tgt:
+        return {"ok": False, "needLogin": False, "cookies": [], "pageUrl": "",
+                "message": "独立浏览器里没有可用的页面"}
+    ws = None
+    try:
+        ws = websocket.create_connection(tgt["webSocketDebuggerUrl"], timeout=timeout, suppress_origin=True)
+
+        def cmd(i, method, params=None):
+            ws.send(json.dumps({"id": i, "method": method, "params": params or {}}))
+            while True:
+                msg = json.loads(ws.recv())
+                if msg.get("id") == i:
+                    return msg
+
+        if reload_page:
+            try:
+                cmd(1, "Page.reload", {"ignoreCache": False})
+            except Exception:
+                pass
+            time.sleep(3.2)
+        url = ""
+        try:
+            r = cmd(2, "Runtime.evaluate", {"expression": "location.href", "returnByValue": True})
+            url = str((r.get("result") or {}).get("result", {}).get("value") or "")
+        except Exception:
+            pass
+        r = cmd(3, "Network.getAllCookies")
+        allc = (r.get("result") or {}).get("cookies") or []
+        cookies = [c for c in allc if "annto" in str(c.get("domain") or "")]
+        if "/login" in url:
+            return {"ok": False, "needLogin": True, "cookies": cookies, "pageUrl": url,
+                    "message": "独立浏览器停在登录页，需要输入账号密码重新登录"}
+        if not cookies:
+            return {"ok": False, "needLogin": False, "cookies": [], "pageUrl": url,
+                    "message": "未读取到安得域 Cookie"}
+        return {"ok": True, "needLogin": False, "cookies": cookies, "pageUrl": url, "message": ""}
+    except Exception as exc:
+        return {"ok": False, "needLogin": False, "cookies": [], "pageUrl": "", "message": "读取独立浏览器 Cookie 失败：%s" % exc}
+    finally:
+        try:
+            if ws is not None:
+                ws.close()
+        except Exception:
+            pass
+
+
+def refresh_cookies_via_cdp(client, port=9333, profile_dir="", auto_launch=True, timeout=25):
+    """从独立 Chrome 窗口读取最新 Cookie 保存到 client；浏览器没开时按原配置目录重新拉起后再读。"""
+    res = read_cookies_via_cdp(port=port, reload_page=True)
+    if (not res.get("ok")) and auto_launch and profile_dir:
+        if ensure_cdp_browser(profile_dir, port=port):
+            deadline = time.time() + max(8, int(timeout or 25) - 8)
+            while time.time() < deadline:
+                res = read_cookies_via_cdp(port=port, reload_page=True)
+                if res.get("ok") or res.get("needLogin"):
+                    break
+                time.sleep(1.5)
+    if res.get("needLogin"):
+        return {"ok": False, "needLogin": True, "message": res.get("message") or "独立浏览器需要重新登录", "count": 0}
+    if not res.get("ok"):
+        return {"ok": False, "needLogin": False, "message": res.get("message") or "读取独立浏览器 Cookie 失败", "count": 0}
+    cookies = res.get("cookies") or []
+    client.save(cookies, source="chrome-cdp")
+    return {"ok": True, "needLogin": False, "message": "登录凭据已更新（%d 条）" % len(cookies), "count": len(cookies)}
+
+
+# ---------------- 多账号池：每个账号独立 Cookie 文件 + 负责的承运商，查询时合并结果、明细按 CP 归属路由 ----------------
+
+class AnntoAccountPool:
+    """对上层暴露与 AnntoClient 相同的查询/探测/凭据接口，内部按账号逐个查询并合并。
+
+    - 账号 A（主账号，cookies.json，承运商 HC000870）继续用 ego lite 刷新；
+    - 账号 B（cookies.<id>.json，其余承运商）用独立 Chrome 窗口刷新，凭据文件与主账号完全分开；
+    - 某个副账号登录失效时只有它的数据缺失（记入 last_errors，主账号照常返回，不拖垮操作台）。
+    """
+
+    def __init__(self, specs=None):
+        self._lock = threading.RLock()
+        self._cp_owner = {}
+        self._status = {}
+        self._errors = []
+        self.accounts = []
+        self.reload(specs)
+
+    def reload(self, specs):
+        sps = normalize_account_specs(specs)
+        accs = []
+        for sp in sps:
+            path = sp["cookiesFile"]
+            if not os.path.isabs(path):
+                path = os.path.join(BASE_DIR, path)
+            cli = AnntoClient(cookies_path=path, carriers=sp["carriers"],
+                              account_id=sp["id"], account_name=sp["name"],
+                              sites=sp.get("sites"), dest_cities=sp.get("destCities"))
+            acc = dict(sp)
+            acc["cookiesPath"] = path
+            acc["client"] = cli
+            accs.append(acc)
+        with self._lock:
+            self.accounts = accs
+
+    # ---------- 账号遍历 ----------
+    def enabled_accounts(self):
+        with self._lock:
+            return [a for a in self.accounts if a.get("enabled", True)]
+
+    def primary(self):
+        accs = self.enabled_accounts()
+        for a in accs:
+            if a["id"] == "main":
+                return a
+        return accs[0] if accs else None
+
+    def get_account(self, aid):
+        with self._lock:
+            for a in self.accounts:
+                if a["id"] == aid:
+                    return a
+        return None
+
+    def last_errors(self):
+        with self._lock:
+            return list(self._errors)
+
+    # ---------- 查询 ----------
+    def query_by_page(self, start_dt, end_dt, page_size=100, max_pages=200, extra_param=None):
+        merged = []
+        seen = set()
+        errors = []
+        accs = self.enabled_accounts()
+        primary = self.primary()
+        for acc in accs:
+            cli = acc["client"]
+            try:
+                rows = cli.query_by_page(start_dt, end_dt, page_size=page_size, max_pages=max_pages,
+                                         extra_param=extra_param)
+            except AnntoError as exc:
+                errors.append("%s：%s" % (acc["name"], exc))
+                if primary is not None and acc["id"] == primary["id"]:
+                    with self._lock:
+                        self._errors = errors
+                    raise
+                continue
+            for r in rows or []:
+                rid = r.get("id") or r.get("dispatchNo")
+                cp = str(r.get("dispatchNo") or "").strip()
+                if cp:
+                    with self._lock:
+                        self._cp_owner[cp] = acc["id"]
+                key = ("id", rid) if rid is not None else ("cp", cp)
+                if key in seen:
+                    continue
+                seen.add(key)
+                r["_accountId"] = acc["id"]
+                r["_accountName"] = acc["name"]
+                merged.append(r)
+            with self._lock:
+                if len(self._cp_owner) > 8000:
+                    # 只保留最近的归属记录，避免常驻内存膨胀
+                    for k in list(self._cp_owner.keys())[:2000]:
+                        self._cp_owner.pop(k, None)
+        with self._lock:
+            self._errors = errors
+        return merged
+
+    def query_items(self, dispatch_no, timeout=30):
+        cp = str(dispatch_no or "").strip()
+        with self._lock:
+            aid = self._cp_owner.get(cp)
+        accs = self.enabled_accounts()
+        order = [a for a in accs if a["id"] == aid] + [a for a in accs if a["id"] != aid]
+        errs = []
+        for acc in order:
+            try:
+                rows = acc["client"].query_items(cp, timeout=timeout)
+            except AnntoError as exc:
+                errs.append(exc)
+                continue
+            if rows:
+                return rows
+        if errs and len(errs) == len(order):
+            raise errs[0]
+        return []
+
+    # ---------- 凭据 ----------
+    def probe(self):
+        accs = self.enabled_accounts()
+        bad = []
+        for acc in accs:
+            try:
+                ok, msg = acc["client"].probe()
+            except Exception as exc:
+                ok, msg = False, str(exc)
+            with self._lock:
+                self._status[acc["id"]] = {"ok": bool(ok), "message": msg or "",
+                                           "checkedAt": time.strftime("%Y-%m-%d %H:%M:%S")}
+            if not ok:
+                bad.append("%s：%s" % (acc["name"], msg or "登录凭据已失效"))
+        if not accs:
+            return False, "未配置安得查询账号"
+        if bad:
+            return False, "；".join(bad)
+        return True, ("凭据有效" if len(accs) == 1 else "凭据有效（%d 个账号）" % len(accs))
+
+    def cookie_summary(self):
+        p = self.primary()
+        if not p:
+            return {"savedAt": "", "source": "", "count": 0, "hasHeader": False,
+                    "earliestExpiresAt": "", "earliestExpiresInSec": -1, "cookies": []}
+        return p["client"].cookie_summary()
+
+    def import_cookie_string(self, cookie_text):
+        p = self.primary()
+        if not p:
+            raise AnntoError("未配置主账号")
+        return p["client"].import_cookie_string(cookie_text)
+
+    def account_statuses(self):
+        out = []
+        for acc in self.enabled_accounts():
+            cs = acc["client"].cookie_summary()
+            with self._lock:
+                st = dict(self._status.get(acc["id"]) or {})
+            out.append({
+                "id": acc["id"], "name": acc["name"], "carriers": list(acc["carriers"]),
+                "sites": list(acc.get("sites") or []), "destCities": list(acc.get("destCities") or []),
+                "refresh": acc["refresh"], "cookiesFile": os.path.basename(acc["cookiesPath"]),
+                "hasBrowserProfile": bool(acc.get("browserProfile")),
+                "savedAt": cs.get("savedAt") or "", "source": cs.get("source") or "",
+                "earliestExpiresAt": cs.get("earliestExpiresAt") or "",
+                "earliestExpiresInSec": cs.get("earliestExpiresInSec", -1),
+                "ok": st.get("ok"), "message": st.get("message") or "", "checkedAt": st.get("checkedAt") or "",
+            })
+        return out
+
+    def _refresh_one(self, acc):
+        cli = acc["client"]
+        try:
+            if acc["refresh"] == "chrome-cdp":
+                res = refresh_cookies_via_cdp(cli, port=acc.get("browserPort") or 9333,
+                                              profile_dir=acc.get("browserProfile") or "")
+            else:
+                res = refresh_cookies_via_ego(cli)
+        except Exception as exc:
+            res = {"ok": False, "needLogin": False, "message": "刷新登录凭据失败：%s" % exc, "count": 0}
+        if res.get("ok"):
+            ok, msg = cli.probe()
+            with self._lock:
+                self._status[acc["id"]] = {"ok": bool(ok), "message": msg or "",
+                                           "checkedAt": time.strftime("%Y-%m-%d %H:%M:%S")}
+            if ok:
+                res["message"] = "登录凭据已刷新并校验有效（%d 条）" % res.get("count", 0)
+            else:
+                res["message"] = "已获取凭据但校验未通过：%s" % (msg or "")
+                res["ok"] = False
+        elif res.get("needLogin"):
+            with self._lock:
+                self._status[acc["id"]] = {"ok": False, "message": res.get("message") or "登录态已失效",
+                                           "checkedAt": time.strftime("%Y-%m-%d %H:%M:%S")}
+        out = dict(res)
+        out["id"] = acc["id"]
+        out["name"] = acc["name"]
+        return out
+
+    def refresh_all(self):
+        """刷新所有启用账号的凭据（主账号走 ego lite，副账号走独立 Chrome）。返回汇总。"""
+        results = []
+        bad = []
+        need_login = False
+        for acc in self.enabled_accounts():
+            r = self._refresh_one(acc)
+            results.append(r)
+            if not r.get("ok"):
+                bad.append("%s：%s" % (acc["name"], r.get("message") or "刷新失败"))
+            if r.get("needLogin"):
+                need_login = True
+        ok = bool(results) and not bad
+        if ok:
+            msg = "登录凭据已刷新并校验有效（%d 个账号）" % len(results) if len(results) > 1 else \
+                (results[0].get("message") if results else "")
+        else:
+            msg = "；".join(bad) if bad else "刷新登录凭据失败"
+        return {"ok": ok, "needLogin": need_login, "message": msg, "results": results,
+                "count": sum(int(r.get("count") or 0) for r in results)}
