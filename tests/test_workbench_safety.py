@@ -35,12 +35,16 @@ class WorkbenchSafetyTests(unittest.TestCase):
         self.hg_hist_path = os.path.join(self.cache, "hengan", "history.json")
         self.state_path = os.path.join(self.cache, "last_state.json")
         self.console_state_path = os.path.join(self.cache, "console_state.json")
+        self.export_dir = os.path.join(self.tmp, "exports")
+        os.makedirs(self.export_dir, exist_ok=True)
         self.ledger = ledger_db.LedgerDB(self.cache)
         patches = [
             mock.patch.object(server, "CACHE_DIR", self.cache),
             mock.patch.object(server, "HISTORY_PATH", self.hist_path),
             mock.patch.object(server, "STATE_PATH", self.state_path),
             mock.patch.object(server, "CONSOLE_STATE_PATH", self.console_state_path),
+            mock.patch.object(server, "EXPORT_DIR", self.export_dir),
+            mock.patch.object(server, "local_export_dir", return_value=self.export_dir),
             mock.patch.object(server, "LEDGER", self.ledger),
         ]
         if server.HENGAN_CONSOLE is not None:
@@ -299,6 +303,287 @@ class WorkbenchSafetyTests(unittest.TestCase):
             self.assertEqual(res2["sent"], 0)
             self.assertIn(k1, res2.get("uncertainSkipped") or [])
             fake_svc.call.assert_not_called()
+
+    def test_overview_and_rule_preview_with_annto_rows_no_500(self):
+        """回归测试：有安得车辆数据时 /api/v2/overview 与 /api/v2/rules/preview 正常返回（修复 vehicle_addresses 参数顺序）。"""
+        r1 = {
+            "日期": "2026-12-25 09:00", "服务平台": "合肥基干中心", "车牌号": "皖A30001", "_ocrPlate": "皖A30001",
+            "司机名字": "测试丙", "电话": "99999999999", "台数": 80, "体积": 55.0, "毛重": 9.0,
+            "cp单号": "CP9301", "收货地址": "安徽省合肥市瑶海区虚拟测试路99号", "_trip": 0, "_whNames": ["A仓"],
+        }
+        d1 = dict(r1, 收货客户="测试客户A")
+        st = {"ok": True, "empty": False, "exportedAt": "2026-12-25 09:05:00",
+              "start": "2026-12-25", "end": "2026-12-25", "trigger": "console",
+              "summaryRows": [r1], "detailRows": [d1]}
+        server.annotate_rows(st)
+        server.persist_state(st)
+
+        ov = workbench_api.build_overview(server)
+        self.assertTrue(ov["ok"])
+        annto_items = [x for x in ov["items"] if x["platform"] == "annto"]
+        self.assertEqual(len(annto_items), 1)
+        self.assertEqual(annto_items[0]["plate"], "皖A30001")
+        self.assertTrue(annto_items[0]["destination"])
+        self.assertTrue(any(e["title"] == "仓库简称" for e in annto_items[0]["explain"]))
+
+        code, prev = workbench_api.preview_custom_rule_impact(
+            server, {"name": "虚拟测试仓", "city": "合肥", "any_kw": "虚拟测试路99号"}
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(prev["ok"])
+        self.assertEqual(prev["affectedCount"], 1)
+        self.assertEqual(prev["affected"][0]["after"], "虚拟测试仓")
+
+    def test_manual_send_preserves_held_mark_on_other_unready_vehicles(self):
+        """回归测试：手动发一辆车后，其他未齐套的扣留车辆必须保持等待中，不能变成可发送。"""
+        r_ready = {
+            "日期": "2026-12-25 09:00", "服务平台": "合肥基干中心", "车牌号": "皖A40001", "_ocrPlate": "皖A40001",
+            "司机名字": "司机甲", "电话": "99999999999", "台数": 60, "体积": 40.0, "毛重": 6.0,
+            "cp单号": "CP9401", "收货地址": "安徽省合肥市测试路1号", "_trip": 0, "_whNames": ["A仓"],
+        }
+        r_held = {
+            "日期": "2026-12-25 09:10", "服务平台": "合肥基干中心", "车牌号": "皖A40002", "_ocrPlate": "皖A40002",
+            "司机名字": "司机乙", "电话": "99999999998", "台数": 50, "体积": 35.0, "毛重": 5.0,
+            "cp单号": "CP9402", "收货地址": "安徽省合肥市测试路2号", "_trip": 0, "_whNames": ["B仓"],
+            "_held": True, "_heldReason": "本轮还有 CP 未完成装车/在途", "_heldPending": ["CP9403（待装车）"], "_heldCar": "皖A40002",
+        }
+        st = {"ok": True, "empty": False, "exportedAt": "2026-12-25 09:15:00",
+              "start": "2026-12-25", "end": "2026-12-25", "trigger": "console",
+              "summaryRows": [r_ready, r_held], "detailRows": [dict(r_ready), dict(r_held)]}
+        server.annotate_rows(st)
+        server.persist_state(st)
+        k_ready = st["summaryRows"][0]["_key"]
+        k_held = st["summaryRows"][1]["_key"]
+
+        sent = []
+        fake_svc = mock.Mock()
+        fake_svc.status.return_value = {"state": "connected"}
+        fake_svc.call.side_effect = lambda fn, timeout=25: fn(mock.Mock(
+            send_markdown=lambda chat, text: sent.append((chat, text))
+        ))
+        cfg_routes = [{"groupName": "芜湖合肥测试", "platform": "annto", "sites": ["合肥"], "chatId": "c-hf", "isDefault": True}]
+        # 情况 1：安得在线回查返回 B 仍有待装车 CP（40=在途，20=待装车，属同一趟）
+        bulk_orders = {
+            "皖A40002": [
+                {"dispatchNo": "CP9402", "vehicleCard": "皖A40002", "dispatchStatus": "40", "createTime": "2026-12-25 09:00:00"},
+                {"dispatchNo": "CP9403", "vehicleCard": "皖A40002", "dispatchStatus": "20", "createTime": "2026-12-25 09:05:00"},
+            ]
+        }
+        with mock.patch.object(server, "SERVICE", fake_svc), \
+                mock.patch.object(server, "get_routes", return_value=cfg_routes), \
+                mock.patch.object(server, "routes_active", return_value=True), \
+                mock.patch.object(server, "BOT_SEND_INTERVAL", 0), \
+                mock.patch.object(server, "fetch_vehicle_orders_bulk", return_value=bulk_orders):
+            code, res = workbench_api.execute_send_confirm(
+                server, {"items": [{"platform": "annto", "keys": [k_ready], "primaryKey": k_ready}]}
+            )
+            self.assertEqual(code, 200, res)
+            self.assertTrue(res["ok"])
+
+        ov = workbench_api.build_overview(server)
+        by_key = {x["key"]: x for x in ov["items"] if x["platform"] == "annto"}
+        self.assertEqual(by_key[k_ready]["bucket"], "sent")
+        self.assertEqual(by_key[k_held]["bucket"], "waiting")
+        self.assertTrue(by_key[k_held]["isHeld"])
+
+        # 情况 2：即使离线/回查报错，手动发其他车也不能把扣留车的 _held 清掉
+        r_ready2 = dict(r_ready, 车牌号="皖A40003", _ocrPlate="皖A40003", cp单号="CP9404")
+        st2 = workbench_api._load_annto_state(server, prefer_console=True)
+        st2["summaryRows"].append(r_ready2)
+        st2["detailRows"].append(dict(r_ready2))
+        server.annotate_rows(st2)
+        server.persist_state(st2)
+        k_ready2 = st2["summaryRows"][-1]["_key"]
+        with mock.patch.object(server, "SERVICE", fake_svc), \
+                mock.patch.object(server, "get_routes", return_value=cfg_routes), \
+                mock.patch.object(server, "routes_active", return_value=True), \
+                mock.patch.object(server, "BOT_SEND_INTERVAL", 0), \
+                mock.patch.object(server, "fetch_vehicle_orders_bulk", side_effect=RuntimeError("offline")):
+            code2, res2 = workbench_api.execute_send_confirm(
+                server, {"items": [{"platform": "annto", "keys": [k_ready2], "primaryKey": k_ready2}]}
+            )
+            self.assertEqual(code2, 200, res2)
+        ov2 = workbench_api.build_overview(server)
+        by_key2 = {x["key"]: x for x in ov2["items"] if x["platform"] == "annto"}
+        self.assertEqual(by_key2[k_held]["bucket"], "waiting")
+        self.assertTrue(by_key2[k_held]["isHeld"])
+
+    def test_personal_send_supports_custom_messages_for_annto_and_hengan(self):
+        """回归测试：安得与恒安发送到个人时支持手改文案且不报错、不标已发。"""
+        r1 = {
+            "日期": "2026-12-25 10:00", "服务平台": "合肥基干中心", "车牌号": "皖A50001", "_ocrPlate": "皖A50001",
+            "司机名字": "测试丁", "电话": "99999999999", "台数": 40, "体积": 30.0, "毛重": 5.0,
+            "cp单号": "CP9501", "收货地址": "安徽省合肥市测试路5号", "_trip": 0, "_whNames": ["A仓"],
+        }
+        st = {"ok": True, "empty": False, "exportedAt": "2026-12-25 10:05:00",
+              "start": "2026-12-25", "end": "2026-12-25", "trigger": "console",
+              "summaryRows": [r1], "detailRows": [dict(r1)]}
+        server.annotate_rows(st)
+        server.persist_state(st)
+        k1 = st["summaryRows"][0]["_key"]
+
+        hg_state_path = os.path.join(self.cache, "hengan", "state.json")
+        os.makedirs(os.path.dirname(hg_state_path), exist_ok=True)
+        hg_row = {
+            "_key": "HG|P9501", "_ready": True, "_departed": True, "_logiState": "在途",
+            "_sendable": True, "_sent": False, "_held": False,
+            "车牌号": "鲁A95001", "cp单号": "P9501", "日期": "2026-12-25 14:30",
+            "服务平台": "山东基地", "司机名字": "恒安司机", "电话": "99999999997",
+            "台数": 100, "体积": 60.0, "毛重": 10.0,
+            "_orders": [{"dispatchNo": "P9501", "departureTime": "2026-12-25 14:30:00"}],
+        }
+        with open(hg_state_path, "w", encoding="utf-8") as f:
+            json.dump({"empty": False, "errors": [], "summaryRows": [hg_row]}, f, ensure_ascii=False)
+
+        annto_sent = []
+        hg_sent = []
+        fake_svc = mock.Mock()
+        fake_svc.status.return_value = {"state": "connected"}
+        fake_svc.call.side_effect = lambda fn, timeout=25: fn(mock.Mock(
+            send_markdown=lambda chat, text: annto_sent.append((chat, text))
+        ))
+        with mock.patch.object(server, "SERVICE", fake_svc), \
+                mock.patch.object(server, "BOT_SEND_INTERVAL", 0), \
+                mock.patch.object(server, "resolve_personal_target", return_value="u_demo"), \
+                mock.patch.object(server.HENGAN_CONSOLE, "STATE_PATH", hg_state_path), \
+                mock.patch.dict(server.HENGAN_CONSOLE._CALLBACKS, {
+                    "send_personal": lambda md, target: (hg_sent.append((target, md)), "测试个人")[1]
+                }):
+            code, res = workbench_api.execute_send_confirm(server, {
+                "personal": True,
+                "personalTarget": "u_demo",
+                "items": [
+                    {"platform": "annto", "keys": [k1], "primaryKey": k1, "text": "安得手改个人文案"},
+                    {"platform": "hengan", "keys": ["HG|P9501"], "primaryKey": "HG|P9501", "text": "恒安手改个人文案"},
+                ],
+            })
+            self.assertEqual(code, 200, res)
+            self.assertTrue(res["ok"])
+            self.assertEqual(annto_sent, [("u_demo", "安得手改个人文案")])
+            self.assertEqual(hg_sent, [("u_demo", "恒安手改个人文案")])
+            # 发送到个人绝不能把车辆标为已发
+            self.assertEqual(self.ledger.load_namespace("annto"), {})
+            self.assertEqual(self.ledger.load_namespace("hengan"), {})
+
+    def test_account_login_user_display_duplicate_detection_and_remark(self):
+        """回归测试：账号表展示真实登录用户名、识别同平台重复登录、并支持自定义备注名。"""
+        fake_annto = mock.Mock()
+        fake_annto.account_statuses.return_value = [
+            {"id": "main", "name": "青佳主号", "carriers": ["C1"], "sites": [], "destCities": [],
+             "refresh": "edge-cdp", "savedAt": "2026-12-25 10:00:00", "loginUser": "user_same",
+             "earliestExpiresInSec": 86400, "ok": True, "message": "凭据有效"},
+            {"id": "zhilian", "name": "智链副号", "carriers": ["C2"], "sites": ["无锡"], "destCities": [],
+             "refresh": "edge-cdp", "savedAt": "2026-12-25 10:05:00", "loginUser": "user_same",
+             "earliestExpiresInSec": 86400, "ok": True, "message": "凭据有效"},
+        ]
+        with mock.patch.object(server, "ANNTO", fake_annto):
+            # 1) 重命名备注并持久化
+            code, r1 = workbench_api.handle_post(server, "accounts/rename", {
+                "platform": "annto", "key": "zhilian", "remark": "无锡智链专号",
+            })
+            self.assertEqual(code, 200, r1)
+            self.assertTrue(r1["ok"])
+            accs = [a for a in r1["accounts"] if a["platform"] == "annto"]
+            by_k = {a["key"]: a for a in accs}
+            self.assertEqual(by_k["zhilian"]["name"], "无锡智链专号")
+            self.assertEqual(by_k["zhilian"]["defaultName"], "智链")
+            # 2) 显示真实登录用户名并识别出两槽位登录了同一账号
+            self.assertEqual(by_k["main"]["loginUser"], "user_same")
+            self.assertIn("已登录：user_same", by_k["main"]["detail"])
+            self.assertEqual(by_k["zhilian"]["duplicateOf"], "青佳")
+            self.assertIn("重复登录同一账号", by_k["zhilian"]["detail"])
+            # 3) 清空备注恢复默认名
+            code2, r2 = workbench_api.handle_post(server, "accounts/rename", {
+                "platform": "annto", "key": "zhilian", "remark": "",
+            })
+            self.assertEqual(code2, 200)
+            by_k2 = {a["key"]: a for a in r2["accounts"] if a["platform"] == "annto"}
+            self.assertEqual(by_k2["zhilian"]["name"], "智链")
+
+    def test_progress_bus_sse_cancel_and_annto_summary_doc_status(self):
+        """回归测试：进度流按需 SSE、0.15s 快速中止、以及安得汇总行带单据状态 _status。"""
+        import time
+        import progress_bus
+        bus = progress_bus.ProgressBus()
+        jid = bus.start("annto", "测试联网查询", job_id="job-test-1")
+        bus.emit(jid, "青佳第 1 页已拉 50 单", pct=35)
+        snap = bus.snapshot(job_id=jid)
+        self.assertEqual(len(snap["active"]), 1)
+        self.assertEqual(snap["active"][0]["pct"], 35)
+        # 中止信号能立刻打断 sleep
+        cancelled_ids = bus.cancel(job_id=jid)
+        self.assertEqual(cancelled_ids, [jid])
+        t0 = time.time()
+        with self.assertRaises(progress_bus.JobCancelledError):
+            bus.sleep(jid, 5.0)
+        self.assertLess(time.time() - t0, 1.0)
+        bus.finish(jid, ok=False, cancelled=True, message="用户已中止")
+        frames = list(bus.iter_sse(job_id=jid, wait_register=0.5, max_duration=2.0))
+        self.assertTrue(frames)
+        self.assertIn('"status": "cancelled"', frames[-1])
+        self.assertIn('"done": true', frames[-1])
+
+        # 验证 process_rows 在 summaryRows 挂出单据状态 _status 与 _statuses
+        raw = [
+            {"id": "1", "dispatchNo": "CP7001", "vehicleCard": "皖A70001", "siteName": "合肥基干中心",
+             "driver": "甲", "driverContactWay": "99999999999", "loadedEa": 10, "loadedVolume": 8.5,
+             "totalGrossWeight": 1200, "receiverDetailAddr": "安徽省合肥市测试路1号",
+             "dispatchStatus": "40", "dispatchTime": "2026-12-25 10:00:00", "createTime": "2026-12-25 09:00:00"},
+            {"id": "2", "dispatchNo": "CP7002", "vehicleCard": "皖A70001", "siteName": "合肥基干中心",
+             "driver": "甲", "driverContactWay": "99999999999", "loadedEa": 5, "loadedVolume": 4.0,
+             "totalGrossWeight": 600, "receiverDetailAddr": "安徽省合肥市测试路1号",
+             "dispatchStatus": "20", "dispatchTime": "", "createTime": "2026-12-25 09:10:00"},
+        ]
+        proc = server.process_rows(raw, include_pending=True, confirm_start="2026-12-25", confirm_end="2026-12-25")
+        self.assertEqual(len(proc["summaryRows"]), 1)
+        self.assertEqual(proc["summaryRows"][0]["_statuses"], ["待装车", "在途"])
+        self.assertEqual(proc["summaryRows"][0]["_status"], "待装车 / 在途")
+
+    def test_clear_view_only_clears_display_cache_preserves_ledger(self):
+        """回归测试：清空当前数据只清展示缓存，绝不删除 SQLite 发送历史账本。"""
+        with open(self.state_path, "w", encoding="utf-8") as f:
+            json.dump({"empty": False, "summaryRows": [{"车牌号": "皖A1"}]}, f)
+        with open(self.console_state_path, "w", encoding="utf-8") as f:
+            json.dump({"empty": False, "summaryRows": [{"车牌号": "皖A1"}]}, f)
+        self.ledger.save_namespace("annto", {"P|CP1": {"sentAt": "2026-12-25 10:00:00"}},
+                                   mirror_json_path=self.hist_path, mirror_root_key="vehicles")
+        code, res = workbench_api.handle_post(server, "clear-view", {"platforms": ["annto"]})
+        self.assertEqual(code, 200, res)
+        self.assertTrue(res["ok"])
+        self.assertFalse(os.path.exists(self.state_path))
+        self.assertFalse(os.path.exists(self.console_state_path))
+        # 发送历史必须完好无损
+        self.assertIn("P|CP1", self.ledger.load_namespace("annto"))
+
+    def test_hengan_rejects_empty_0000_tenant(self):
+        """回归测试：恒安不接受 tenant 与 subTenant 均为 0000（MDAwMA==），但必须接受集团管理端切基地后的有效 subTenant。"""
+        import hengan_accounts as HA
+        acc = {"key": "wuhu", "name": "芜湖基地"}
+        self.assertFalse(HA.apply_cred(acc, {"token": "tok1", "userInfo": {"name": "甲", "account": "u1"}, "tenant": "MDAwMA==", "subTenant": "MDAwMA=="}))
+        # 集团管理端登录后选「安徽基地」：tenant 保持 MDAwMA==，subTenant 变为 MDA5OQ== -> 必须接受
+        self.assertTrue(HA.apply_cred(acc, {"token": "tok1", "userInfo": {"name": "甲", "account": "u1"}, "tenant": "MDAwMA==", "subTenant": "MDA5OQ=="}))
+        self.assertEqual(acc["tenant"], "MDAwMA==")
+        self.assertEqual(acc["subTenant"], "MDA5OQ==")
+        self.assertTrue(HA.has_valid_base_tenant(acc))
+        # 重新登录若瞬间两个都读到 MDAwMA==，沿用已保存的真实基地 MDA5OQ==
+        self.assertTrue(HA.apply_cred(acc, {"token": "tok2", "userInfo": {"name": "甲", "account": "u1"}, "tenant": "MDAwMA==", "subTenant": "MDAwMA=="}))
+        self.assertEqual(HA.effective_base_tenant(acc), "MDA5OQ==")
+        # 若账号只存了两个 MDAwMA==，check_account 必须标为 expired 而非 online
+        bad_acc = {"key": "wuhu", "name": "芜湖基地", "token": "Bearer x", "tenant": "MDAwMA==", "subTenant": "MDAwMA=="}
+        r = HA.check_account(bad_acc)
+        self.assertFalse(r["ok"])
+        self.assertEqual(bad_acc["status"], "expired")
+        self.assertIn("0000", bad_acc["lastMsg"])
+        # 拉单接口：跳过两个均为 0000 的账号，但放行集团管理端有效 subTenant 账号
+        from unittest import mock
+        import hengan_console as H
+        good_acc = {"key": "wuhu_ok", "name": "安徽基地", "token": "Bearer y", "tenant": "MDAwMA==", "subTenant": "MDA5OQ=="}
+        with mock.patch.object(H.HA, "load_accounts", return_value={"accounts": [good_acc, bad_acc]}), \
+             mock.patch.object(H.HA, "query_dispatch_page", return_value=(200, {"code": 0, "data": {"records": [], "total": 0}})) as m_q:
+            orders, errors = H.pull_orders("2026-12-25", "2026-12-25")
+        self.assertEqual(orders, [])
+        self.assertEqual(m_q.call_count, 1)
+        self.assertTrue(any("芜湖基地" in e and "0000" in e for e in errors))
 
 
 if __name__ == "__main__":

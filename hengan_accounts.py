@@ -24,6 +24,7 @@ import datetime
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -69,6 +70,29 @@ _LOGIN_LOCK = threading.Lock()
 _LOGIN = {}  # key -> {"state": waiting/ok/failed, "message": ...}
 
 LS_PREFIX = "wms-prod_"
+EMPTY_TENANTS = {"", "0000", "MDAwMA=="}
+
+
+def is_empty_tenant(t):
+    return str(t or "").strip() in EMPTY_TENANTS
+
+
+def effective_base_tenant(obj):
+    """提取真实基地租户编码：通过「恒安集团管理端」登录再切换基地时，tenant 保持 MDAwMA==（0000），
+    真实基地写在 subTenant（如安徽/芜湖基地 MDA5OQ==）；直登基地时写在 tenant。"""
+    if not isinstance(obj, dict):
+        return ""
+    st = str(obj.get("subTenant") or "").strip()
+    if not is_empty_tenant(st):
+        return st
+    t = str(obj.get("tenant") or "").strip()
+    if not is_empty_tenant(t):
+        return t
+    return ""
+
+
+def has_valid_base_tenant(obj):
+    return bool(effective_base_tenant(obj))
 
 
 def now_str():
@@ -127,16 +151,23 @@ def public_accounts():
         lg = dict(_LOGIN.get(k) or {})
         exp = parse_expire(a.get("expireAt"))
         left_days = round((exp - datetime.datetime.now()).total_seconds() / 86400.0, 2) if exp else None
+        raw_st = a.get("status") or ("online" if a.get("token") else "nologin")
+        last_msg = a.get("lastMsg") or ""
+        if a.get("token") and not has_valid_base_tenant(a):
+            raw_st = "expired"
+            last_msg = "未选定基地租户（当前为默认 0000），请点重新登录并在左上角选择对应基地（如山东/上虞/安徽基地）"
         out.append({
             "key": k, "name": a.get("name") or k,
-            "status": a.get("status") or ("online" if a.get("token") else "nologin"),
+            "status": raw_st,
             "userName": a.get("userName") or "",
+            "loginAccount": a.get("loginAccount") or "",
+            "tenant": a.get("tenant") or "",
             "tenantName": a.get("tenantName") or "",
             "expireAt": a.get("expireAt") or "",
             "leftDays": left_days,
             "lastOkAt": a.get("lastOkAt") or "",
             "lastCheckAt": a.get("lastCheckAt") or "",
-            "lastMsg": a.get("lastMsg") or "",
+            "lastMsg": last_msg,
             "hasToken": bool(a.get("token")),
             "loginState": lg.get("state") or "",
             "loginMessage": lg.get("message") or "",
@@ -144,8 +175,40 @@ def public_accounts():
     return out
 
 
-def start_login(key, log_fn=lambda m: None, timeout=600):
-    """非阻塞打开独立 Edge/Chrome 窗口供人工登录恒安基地账号，登录进入派车单后自动保存会话并关窗。"""
+def clear_profile_session(profile_dir):
+    """仅清理单个独立浏览器目录内的登录 Cookie/LocalStorage，不影响其他基地槽位。"""
+    if not profile_dir:
+        return
+    try:
+        base = os.path.abspath(PROFILES_DIR)
+        target = os.path.abspath(profile_dir)
+        if not (target == base or target.startswith(base + os.sep)):
+            return
+    except Exception:
+        return
+    default_dir = os.path.join(target, "Default")
+    for rel in (
+        os.path.join("Network", "Cookies"),
+        os.path.join("Network", "Cookies-journal"),
+        "Cookies",
+        "Cookies-journal",
+        "Local Storage",
+        "Session Storage",
+        "Sessions",
+    ):
+        p = os.path.join(default_dir, rel)
+        try:
+            if os.path.isdir(p):
+                shutil.rmtree(p, ignore_errors=True)
+            elif os.path.isfile(p):
+                os.remove(p)
+        except Exception:
+            pass
+
+
+def start_login(key, log_fn=lambda m: None, timeout=600, fresh=False):
+    """非阻塞打开独立 Edge/Chrome 窗口供人工登录恒安基地账号，登录进入派车单后自动保存会话并关窗。
+    fresh=True 时先清理该槽位自身的浏览器缓存，便于换号登录。"""
     data = load_accounts()
     acc = find_acc(data, key)
     if not acc:
@@ -157,10 +220,26 @@ def start_login(key, log_fn=lambda m: None, timeout=600):
         _LOGIN[k] = {"state": "waiting", "message": "请在弹出的窗口里登录恒安【%s】账号（含图形验证码）" % acc["name"]}
 
     def _worker():
-        port = int(acc.get("port") or 9336)
+        pref_port = int(acc.get("port") or 9336)
         profile_dir = acc.get("profileDir") or os.path.join(PROFILES_DIR, "hengan-" + k)
+        if fresh:
+            if chrome_alive(pref_port):
+                try:
+                    base = cdp_base_url(pref_port, timeout=2)
+                    if base:
+                        c = CDP(http_json(base + "/json/version", timeout=2)["webSocketDebuggerUrl"])
+                        c.send("Browser.close")
+                        c.close()
+                except Exception:
+                    pass
+                time.sleep(0.9)
+            clear_profile_session(profile_dir)
+            reused = False
+        else:
+            reused = chrome_alive(pref_port)
+        port = pref_port if reused else pick_free_port(pref_port)
         try:
-            if not chrome_alive(port):
+            if not reused:
                 launch_chrome(profile_dir, port, DISPATCH_URL, headless=False)
             deadline = time.time() + int(timeout or 600)
             while time.time() < deadline:
@@ -172,6 +251,41 @@ def start_login(key, log_fn=lambda m: None, timeout=600):
                 if cred and cred.get("token") and cred.get("userInfo"):
                     latest = load_accounts()
                     target = find_acc(latest, k)
+                    new_ui = cred.get("userInfo") or {}
+                    new_acc_id = str(new_ui.get("account") or "").strip()
+                    new_uname = str(new_ui.get("name") or "").strip()
+                    eff_tenant = effective_base_tenant(cred) or effective_base_tenant(target or {})
+                    # 若 tenant 和 subTenant 均仍为默认空租户 0000（MDAwMA==）且未曾存过有效基地租户：不关窗，引导在页面左上角选好对应基地
+                    if not eff_tenant:
+                        _LOGIN[k] = {
+                            "state": "waiting",
+                            "message": "已登录【%s】，请在弹出的恒安窗口左上角「当前租户」选择对应基地（如安徽/山东/上虞基地），选好后会自动保存并关窗" % (
+                                new_uname or new_acc_id or acc["name"]),
+                        }
+                        time.sleep(1.5)
+                        continue
+                    new_tenant = eff_tenant
+                    dup = None
+                    if new_acc_id:
+                        for o in latest.get("accounts") or []:
+                            if o.get("key") == k or not o.get("token"):
+                                continue
+                            o_acc_id = str(o.get("loginAccount") or (o.get("userInfo") or {}).get("account") or "").strip()
+                            o_tenant = effective_base_tenant(o)
+                            if o_acc_id and o_acc_id.lower() == new_acc_id.lower() and (
+                                not new_tenant or not o_tenant or o_tenant == new_tenant
+                            ):
+                                dup = o
+                                break
+                    if dup is not None:
+                        who = ("%s（%s）" % (new_uname, new_acc_id)) if new_uname else new_acc_id
+                        _LOGIN[k] = {
+                            "state": "failed",
+                            "message": "检测到登录的是【%s】，与「%s」重复！请在窗口里退出改登其他账号，或切换基地租户后再试" % (
+                                who, dup.get("name") or dup.get("key")),
+                        }
+                        log_fn("hengan login %s rejected duplicate %s (same as %s)" % (k, new_acc_id, dup.get("key")))
+                        return
                     if target and apply_cred(target, cred):
                         target["status"] = "online"
                         target["lastOkAt"] = now_str()
@@ -180,12 +294,15 @@ def start_login(key, log_fn=lambda m: None, timeout=600):
                         r = check_account(target)
                         save_accounts(latest)
                         try:
-                            c = CDP(http_json("http://127.0.0.1:%d/json/version" % port, timeout=3)["webSocketDebuggerUrl"])
-                            c.send("Browser.close")
-                            c.close()
+                            base = cdp_base_url(port, timeout=3)
+                            if base:
+                                c = CDP(http_json(base + "/json/version", timeout=3)["webSocketDebuggerUrl"])
+                                c.send("Browser.close")
+                                c.close()
                         except Exception:
                             pass
-                        _LOGIN[k] = {"state": "ok", "message": "登录成功（%s）" % (target.get("userName") or target["name"])}
+                        who = ("%s（%s）" % (target.get("userName"), target.get("loginAccount"))) if target.get("userName") and target.get("loginAccount") else (target.get("userName") or target["name"])
+                        _LOGIN[k] = {"state": "ok", "message": "登录成功（%s）" % who}
                         log_fn("hengan login %s: ok %s" % (k, r.get("msg")))
                         return
                 time.sleep(2.0)
@@ -215,11 +332,66 @@ def find_acc(data, key):
 
 
 # ---------------- Chrome / CDP ----------------
+_NO_PROXY = {"http": None, "https": None}
+
+
 def http_json(url, timeout=3):
     import requests
-    r = requests.get(url, timeout=timeout)
+    kw = {"timeout": timeout}
+    if "127.0.0.1" in url or "[::1]" in url or "localhost" in url:
+        kw["proxies"] = _NO_PROXY
+    r = requests.get(url, **kw)
     r.raise_for_status()
     return r.json()
+
+
+def _tcp_listening(host, port, timeout=0.15):
+    """快速探测本机端口是否在监听，避免 Windows 下未监听回环端口 2s SYN 超时卡顿。"""
+    af = socket.AF_INET6 if ":" in host else socket.AF_INET
+    addr = (host, int(port), 0, 0) if af == socket.AF_INET6 else (host, int(port))
+    s = socket.socket(af, socket.SOCK_STREAM)
+    try:
+        s.settimeout(timeout)
+        return s.connect_ex(addr) == 0
+    except OSError:
+        return False
+    finally:
+        try:
+            s.close()
+        except Exception:
+            pass
+
+
+def cdp_base_url(port, timeout=1.5):
+    """兼容 Edge/Chrome 绑定 127.0.0.1 或 [::1] 的本地调试端口，绕过系统代理。"""
+    p = int(port)
+    for raw_host, url_host in (("127.0.0.1", "127.0.0.1"), ("::1", "[::1]")):
+        if not _tcp_listening(raw_host, p, timeout=min(0.15, float(timeout))):
+            continue
+        base = "http://%s:%d" % (url_host, p)
+        try:
+            http_json(base + "/json/version", timeout=timeout)
+            return base
+        except Exception:
+            continue
+    return ""
+
+
+def pick_free_port(preferred):
+    """首选端口在 IPv4 上未被占用时直接沿用；否则自动分配空闲端口避免撞代理或旧进程。"""
+    p = int(preferred)
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", p))
+            return p
+    except OSError:
+        pass
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            return int(s.getsockname()[1])
+    except OSError:
+        return p
 
 
 class CDP(object):
@@ -263,17 +435,16 @@ class CDP(object):
 
 
 def chrome_alive(port):
-    try:
-        http_json("http://127.0.0.1:%d/json/version" % port, timeout=2)
-        return True
-    except Exception:
-        return False
+    return bool(cdp_base_url(port, timeout=2))
 
 
 def page_target(port):
     """返回恒安页面的 target（优先 hkf.hengan.com 的页面）。"""
+    base = cdp_base_url(port, timeout=3)
+    if not base:
+        return None
     try:
-        tabs = http_json("http://127.0.0.1:%d/json/list" % port, timeout=3)
+        tabs = http_json(base + "/json/list", timeout=3)
     except Exception:
         return None
     cands = [t for t in tabs if t.get("type") == "page"]
@@ -302,7 +473,8 @@ def launch_chrome(profile_dir, port, url, headless=False):
         "--disable-sync",
         "--disable-extensions",
         "--disable-popup-blocking",
-        "--disable-features=Translate,OptimizationHints",
+        "--disable-background-mode",
+        "--disable-features=msEdgeStartupBoost,Translate,OptimizationHints",
         "--window-size=1280,960",
     ]
     if headless:
@@ -310,10 +482,10 @@ def launch_chrome(profile_dir, port, url, headless=False):
     args.append(url)
     log("launch chrome port=%d profile=%s headless=%s" % (port, profile_dir, headless))
     subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    for _ in range(60):
+    for _ in range(90):
         if chrome_alive(port):
             return True
-        time.sleep(0.5)
+        time.sleep(0.25)
     raise RuntimeError("Chrome 启动超时（端口 %d 未就绪）" % port)
 
 
@@ -361,18 +533,30 @@ def parse_expire(s):
 
 
 def apply_cred(acc, cred):
-    """把读到的登录凭据写入账号记录；返回是否有效。"""
+    """把读到的登录凭据写入账号记录；返回是否有效（tenant 与 subTenant 均为空/0000 时拒绝）。"""
     token = (cred.get("token") or "").strip()
-    if not token or not cred.get("userInfo") or not cred.get("tenant"):
+    if not token or not cred.get("userInfo"):
+        return False
+    eff_base = effective_base_tenant(cred) or effective_base_tenant(acc)
+    if not eff_base:
         return False
     if not token.startswith("Bearer "):
         token = "Bearer " + token
     acc["token"] = token
     acc["refreshToken"] = cred.get("refreshToken") or ""
-    acc["tenant"] = cred.get("tenant") or acc.get("tenant") or ""
-    # 上虞/芜湖账号登录后 localStorage 里租户和仓库为空，需要在顶部手动选租户+仓库；
-    # 我们按基地归属把对应租户/仓库保存在账号记录里，重新登录时 localStorage 为空则沿用记录值
-    acc["subTenant"] = cred.get("subTenant") or acc.get("subTenant") or ""
+    raw_t = str(cred.get("tenant") or "").strip()
+    raw_st = str(cred.get("subTenant") or "").strip()
+    # 集团管理端登录后 tenant 保持 MDAwMA==、真实基地落在 subTenant；按浏览器原样保存 tenant/subTenant
+    if not is_empty_tenant(raw_st):
+        acc["tenant"] = raw_t or acc.get("tenant") or "MDAwMA=="
+        acc["subTenant"] = raw_st
+    elif not is_empty_tenant(raw_t):
+        acc["tenant"] = raw_t
+        acc["subTenant"] = raw_t
+    else:
+        # 重新登录瞬间两个都读到 0000，沿用此前已存的真实基地租户
+        acc["tenant"] = acc.get("tenant") or eff_base
+        acc["subTenant"] = eff_base
     acc["tenantView"] = cred.get("tenantView") or acc.get("tenantView") or ""
     acc["subTenantView"] = cred.get("subTenantView") or acc.get("subTenantView") or ""
     acc["warehouseId"] = cred.get("warehouseId") or acc.get("warehouseId") or ""
@@ -454,6 +638,13 @@ def check_account(acc):
     if not acc.get("token"):
         res["msg"] = "尚未登录"
         acc["status"] = "nologin"
+        acc["lastCheckAt"] = res["checkedAt"]
+        acc["lastMsg"] = res["msg"]
+        return res
+    if not has_valid_base_tenant(acc):
+        res["msg"] = "未选定基地租户（0000），请点重新登录并在窗口左上角选择对应基地"
+        res["status"] = "expired"
+        acc["status"] = "expired"
         acc["lastCheckAt"] = res["checkedAt"]
         acc["lastMsg"] = res["msg"]
         return res

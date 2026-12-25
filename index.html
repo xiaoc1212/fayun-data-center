@@ -1,128 +1,43 @@
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>发运数据操作台</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>发运操作台</title>
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="/static/workbench.css">
 </head>
 <body>
-<div class="app-shell">
-  <!-- 左侧加宽深海军蓝三段式导航 -->
-  <aside class="sidebar">
-    <div class="sidebar-brand">
-      <div class="brand-badge">发</div>
-      <div>
-        <div class="brand-title">发运数据操作台</div>
-        <div class="brand-sub" id="navVersion">加载中…</div>
-      </div>
-    </div>
+<div class="app">
 
-    <div class="nav-scroll">
-      <div class="nav-section-label">每天的活</div>
-      <button class="nav-item active" data-view="todo" id="navTodo">
-        <span class="nav-icon">待</span>
-        <span class="nav-text">待处理</span>
-        <span class="nav-pill count" id="pillTodoCount">0</span>
-      </button>
+<nav class="nav" aria-label="主导航">
+  <div class="brand">发运操作台</div>
+  <button class="nv" data-a="go" data-v="todo"><span class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11M4 6l1 1 1.500-2M4 12l1 1 1.500-2M4 18l1 1 1.500-2"/></svg></span><span class="nm">待处理</span><span class="pill" id="pillReady" hidden></span></button>
+  <div class="sec">平台明细</div>
+  <button class="nv" data-a="go" data-v="annto"><span class="mk" aria-hidden="true">安</span><span class="nm">安得</span><span class="pill warn" id="pillAnnto" hidden></span></button>
+  <button class="nv" data-a="go" data-v="hengan"><span class="mk" aria-hidden="true">恒</span><span class="nm">恒安</span><span class="pill warn" id="pillHengan" hidden></span></button>
+  <button class="nv" data-a="go" data-v="konka"><span class="mk" aria-hidden="true">康</span><span class="nm">康佳 / 新飞</span><span class="pill warn" id="pillKonka" hidden></span></button>
+  <div class="hr"></div>
+  <button class="nv" data-a="go" data-v="records"><span class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h8l5 5v13H6zM14 3v5h5M9 13h7M9 17h7"/></svg></span><span class="nm">记录与 Excel</span></button>
+  <button class="nv" data-a="go" data-v="settings"><span class="ic"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.500"/><circle cx="8" cy="17" r="2.500"/></svg></span><span class="nm">设置</span></button>
+  <div class="mode" id="modeBox" hidden></div>
+</nav>
 
-      <div class="nav-divider"></div>
-      <div class="nav-section-label">单个平台明细</div>
-      <button class="nav-item" data-view="annto" id="navAnnto">
-        <span class="nav-icon">安</span>
-        <span class="nav-text">安得明细</span>
-        <span class="nav-pill" id="pillAnntoStatus" style="display:none"></span>
-      </button>
-      <button class="nav-item" data-view="hengan" id="navHengan">
-        <span class="nav-icon">恒</span>
-        <span class="nav-text">恒安明细</span>
-        <span class="nav-pill" id="pillHenganStatus" style="display:none"></span>
-      </button>
-      <button class="nav-item" data-view="konka" id="navKonka">
-        <span class="nav-icon">康</span>
-        <span class="nav-text">康佳 / 新飞</span>
-        <span class="nav-pill" id="pillKonkaStatus" style="display:none"></span>
-      </button>
+<main class="main">
+  <div id="toast" role="status" aria-live="polite"></div>
+  <div id="banners"></div>
+  <div id="progress" aria-live="polite"></div>
+  <div id="page"><p class="blank">正在读取数据…</p></div>
+</main>
 
-      <div class="nav-divider"></div>
-      <div class="nav-section-label">留存与设置</div>
-      <button class="nav-item" data-view="records" id="navRecords">
-        <span class="nav-icon">录</span>
-        <span class="nav-text">记录与 Excel</span>
-      </button>
-      <button class="nav-item" data-view="settings" id="navSettings">
-        <span class="nav-icon">设</span>
-        <span class="nav-text">设置</span>
-        <span class="nav-pill warn" id="pillSettingsStatus" style="display:none"></span>
-      </button>
-    </div>
-
-    <div class="sidebar-footer">
-      <div class="mode-box test" id="modeBox">
-        <span class="dot warn" id="modeDot"></span>
-        <span id="modeText">测试模式 · 不发真实群</span>
-      </div>
-      <a class="legacy-link" href="/legacy" target="_blank" rel="noopener">
-        <span>打开旧版对照页</span>
-        <span>↗</span>
-      </a>
-    </div>
-  </aside>
-
-  <!-- 右侧主工作区 -->
-  <div class="main-area">
-    <!-- 账本异常全局红字停发横幅（对应「异常：发送记录读不出来」屏） -->
-    <div class="corrupt-banner hidden" id="corruptBanner">
-      <div>
-        <strong>已停止发送：发送记录读不出来</strong>
-        <p id="corruptReason">账本文件损坏，为防止重复发群已锁定手动发送、定时推送与群口令；分不清是否发过的车辆已归入「需核对」不可勾选。</p>
-      </div>
-      <div style="display:flex;gap:8px;align-items:center">
-        <button class="btn ghost-white" id="btnRestoreFromBanner">用备份恢复</button>
-      </div>
-    </div>
-
-    <!-- 顶部吸顶状态栏 -->
-    <header class="topbar">
-      <div class="topbar-left">
-        <h1 id="pageTitle">待处理</h1>
-        <p id="pageSub">先看哪些车能发、哪些需核对、哪些在等待，核对原文后再发</p>
-      </div>
-      <div class="topbar-right">
-        <button class="health-chip" id="chipAccounts" title="查看全部 7 个账号状态">
-          <span class="dot" id="dotAccounts"></span>
-          <span id="txtAccounts">账号检查中…</span>
-        </button>
-        <button class="health-chip" id="chipWecom" title="查看企业微信配置">
-          <span class="dot" id="dotWecom"></span>
-          <span id="txtWecom">企微状态…</span>
-        </button>
-        <button class="btn sm" id="btnGlobalRefresh">刷新状态</button>
-      </div>
-    </header>
-
-    <!-- 数据不完整 / 后台定时更新提醒条 -->
-    <div class="notice-strip warn hidden" id="incompleteStrip">
-      <span id="incompleteText"></span>
-      <button class="btn sm warn" id="btnGoAccounts">去处理账号</button>
-    </div>
-    <div class="notice-strip info hidden" id="bgUpdateStrip">
-      <span>后台定时推送已拉取到更新的发运数据（未打断你当前核对的列表）。</span>
-      <button class="btn sm primary" id="btnSyncBg">同步到当前视图</button>
-    </div>
-
-    <!-- 主内容渲染容器（10 屏统一由 workbench.js 渲染与管理） -->
-    <main class="page-body" id="pageContent"></main>
-  </div>
 </div>
 
-<!-- 底部吸底发送操作栏（仅待处理/平台明细勾选态展示） -->
-<div class="action-dock hidden" id="actionDock">
-  <div class="dock-summary" id="dockSummary"></div>
-  <div class="dock-actions" id="dockActions"></div>
-</div>
+<dialog id="ask" class="ask" aria-labelledby="askTitle">
+  <h2 id="askTitle"></h2>
+  <p id="askBody"></p>
+  <div class="row"><button class="b1" id="askOk"></button><button class="b" id="askNo">取消</button></div>
+</dialog>
 
-<div class="toast-wrap" id="toastWrap"></div>
 <script src="/static/workbench.js"></script>
 </body>
 </html>

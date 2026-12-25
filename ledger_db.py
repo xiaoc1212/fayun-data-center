@@ -109,6 +109,13 @@ class LedgerDB:
                             note TEXT NOT NULL DEFAULT '',
                             updated_at TEXT NOT NULL
                         );
+                        CREATE TABLE IF NOT EXISTS account_remarks (
+                            platform TEXT NOT NULL,
+                            account_key TEXT NOT NULL,
+                            remark TEXT NOT NULL,
+                            updated_at TEXT NOT NULL,
+                            PRIMARY KEY (platform, account_key)
+                        );
                     """)
                     conn.commit()
                 finally:
@@ -558,5 +565,45 @@ class LedgerDB:
                 cur = conn.execute("DELETE FROM custom_warehouse_rules WHERE id=?", (int(rid),))
                 conn.commit()
                 return int(cur.rowcount or 0)
+            finally:
+                conn.close()
+
+    # ---------------- 账号自定义备注名 ----------------
+    def get_account_remarks(self):
+        with self._lock:
+            if self._corrupt:
+                return {}
+            conn = self._connect()
+            try:
+                rows = conn.execute("SELECT platform, account_key, remark FROM account_remarks").fetchall()
+                return {(str(r[0]), str(r[1])): str(r[2]) for r in rows if str(r[2] or "").strip()}
+            except Exception:
+                return {}
+            finally:
+                conn.close()
+
+    def set_account_remark(self, platform, account_key, remark):
+        plat = str(platform or "").strip()
+        key = str(account_key or "").strip()
+        val = str(remark or "").strip()[:32]
+        if not plat or not key:
+            raise ValueError("缺少平台或账号标识")
+        with self._lock:
+            if self._corrupt:
+                raise LedgerCorruptError(self._corrupt_reason)
+            conn = self._connect()
+            try:
+                if not val:
+                    conn.execute("DELETE FROM account_remarks WHERE platform=? AND account_key=?", (plat, key))
+                else:
+                    conn.execute(
+                        """INSERT INTO account_remarks(platform, account_key, remark, updated_at)
+                           VALUES (?, ?, ?, ?)
+                           ON CONFLICT(platform, account_key) DO UPDATE SET
+                             remark=excluded.remark, updated_at=excluded.updated_at""",
+                        (plat, key, val, _now_str()),
+                    )
+                conn.commit()
+                return val
             finally:
                 conn.close()

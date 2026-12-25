@@ -9,10 +9,12 @@ import json
 import os
 import random
 import shutil
+import socket
 import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import uuid
 
 import runtime_env
@@ -243,6 +245,7 @@ class AnntoClient:
             "source": meta.get("source", ""),
             "count": len(cookies),
             "hasHeader": bool(self.cookie_header()),
+            "loginUser": _extract_annto_login_user(cookies),
             "earliestExpiresAt": (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(earliest)) if earliest else ""),
             "earliestExpiresInSec": (int(earliest - now) if earliest else -1),
             "cookies": items,
@@ -382,11 +385,14 @@ class AnntoClient:
                 return False
         return True
 
-    def query_by_page(self, start_dt, end_dt, page_size=100, max_pages=200, extra_param=None):
+    def query_by_page(self, start_dt, end_dt, page_size=100, max_pages=200, extra_param=None,
+                      on_progress=None, cancel_check=None):
         """按创建时间区间翻页查询全部发车单记录（可带与网页一致的筛选条件）。返回 list[dict]。"""
         all_rows = []
         seen_ids = set()
         for page_no in range(1, max_pages + 1):
+            if cancel_check:
+                cancel_check()
             param = {
                 "createTimeStart": start_dt,
                 "createTimeEnd": end_dt,
@@ -425,6 +431,11 @@ class AnntoClient:
                 if not self.row_in_scope(r):
                     continue
                 all_rows.append(r)
+            if on_progress:
+                try:
+                    on_progress("page", self.account_name, page_no, len(rows), len(all_rows))
+                except Exception:
+                    pass
             if len(rows) < page_size or new_count == 0:
                 break
         return all_rows
@@ -551,7 +562,11 @@ def refresh_cookies_via_ego(client, timeout=150):
 
 # ---------------- 独立 Chrome 窗口（专用配置目录）读取 Cookie：用于第二个账号，互不干扰主账号 ----------------
 
-CDP_SKIP_ARGS = ["--no-first-run", "--no-default-browser-check", "--remote-allow-origins=*"]
+CDP_SKIP_ARGS = [
+    "--no-first-run", "--no-default-browser-check", "--remote-allow-origins=*",
+    "--disable-background-mode", "--disable-features=msEdgeStartupBoost,Translate",
+]
+_NO_PROXY = {"http": None, "https": None}
 
 
 def find_chrome():
@@ -578,10 +593,104 @@ def find_chrome():
     return shutil.which("msedge.exe") or shutil.which("chrome.exe")
 
 
+def _tcp_listening(host, port, timeout=0.15):
+    """快速探测本机端口是否在监听（本机存活端口握手 <1ms，未监听端口 0.15s 即返回，避免 Windows 2s SYN 重试卡顿）。"""
+    af = socket.AF_INET6 if ":" in host else socket.AF_INET
+    addr = (host, int(port), 0, 0) if af == socket.AF_INET6 else (host, int(port))
+    s = socket.socket(af, socket.SOCK_STREAM)
+    try:
+        s.settimeout(timeout)
+        return s.connect_ex(addr) == 0
+    except OSError:
+        return False
+    finally:
+        try:
+            s.close()
+        except Exception:
+            pass
+
+
+def _cdp_base_url(port, timeout=1.5):
+    """兼容 Windows 上 Edge 绑定 IPv4(127.0.0.1) 或 IPv6([::1]) 的调试端口，并绕过系统代理。"""
+    p = int(port)
+    for raw_host, url_host in (("127.0.0.1", "127.0.0.1"), ("::1", "[::1]")):
+        if not _tcp_listening(raw_host, p, timeout=min(0.15, float(timeout))):
+            continue
+        base = "http://%s:%d" % (url_host, p)
+        try:
+            r = requests.get(base + "/json/version", timeout=timeout, proxies=_NO_PROXY)
+            if r.status_code == 200:
+                return base
+        except Exception:
+            continue
+    return ""
+
+
+def _pick_free_port(preferred):
+    """首选端口在 IPv4 上未被占用时直接沿用；若被代理/其他程序临时占用则动态分配空闲端口。"""
+    p = int(preferred)
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", p))
+            return p
+    except OSError:
+        pass
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            s.bind(("127.0.0.1", 0))
+            return int(s.getsockname()[1])
+    except OSError:
+        return p
+
+
+def _extract_annto_login_user(cookies):
+    """从安得域 Cookie 中提取真实登录用户名（apmUser，如 hc000870），不含敏感令牌值。"""
+    for c in cookies or []:
+        if str(c.get("name") or "").strip().lower() == "apmuser":
+            val = urllib.parse.unquote(str(c.get("value") or "")).strip()
+            if val:
+                return val
+    return ""
+
+
+def clear_profile_session(profile_dir):
+    """仅清理单个独立浏览器目录内的登录 Cookie/Storage，绝不影响其他账号槽位。"""
+    if not profile_dir:
+        return
+    try:
+        base = os.path.abspath(PROFILES_DIR)
+        target = os.path.abspath(profile_dir)
+        if not (target == base or target.startswith(base + os.sep)):
+            return
+    except Exception:
+        return
+    default_dir = os.path.join(target, "Default")
+    for rel in (
+        os.path.join("Network", "Cookies"),
+        os.path.join("Network", "Cookies-journal"),
+        "Cookies",
+        "Cookies-journal",
+        "Local Storage",
+        "Session Storage",
+        "Sessions",
+    ):
+        p = os.path.join(default_dir, rel)
+        try:
+            if os.path.isdir(p):
+                shutil.rmtree(p, ignore_errors=True)
+            elif os.path.isfile(p):
+                os.remove(p)
+        except Exception:
+            pass
+
+
 def _close_cdp_browser(port):
     try:
         import websocket
-        r = requests.get("http://127.0.0.1:%d/json/version" % int(port), timeout=3)
+        base = _cdp_base_url(port, timeout=3)
+        if not base:
+            return
+        r = requests.get(base + "/json/version", timeout=3, proxies=_NO_PROXY)
         ws_url = (r.json() or {}).get("webSocketDebuggerUrl")
         if ws_url:
             ws = websocket.create_connection(ws_url, timeout=5, suppress_origin=True)
@@ -592,18 +701,14 @@ def _close_cdp_browser(port):
 
 
 def _cdp_alive(port, timeout=2):
-    try:
-        r = requests.get("http://127.0.0.1:%d/json/version" % int(port), timeout=timeout)
-        return r.status_code == 200
-    except Exception:
-        return False
+    return bool(_cdp_base_url(port, timeout=timeout))
 
 
-def ensure_cdp_browser(profile_dir, port=9333, url=PAGE_URL, wait=22):
+def ensure_cdp_browser(profile_dir, port=9333, url=PAGE_URL, wait=22, skip_alive_check=False):
     """若独立 Chrome 没在跑则用同一个配置目录重新拉起（保留上次登录态）；返回是否已可连接。"""
     if not profile_dir:
         return False
-    if _cdp_alive(port):
+    if not skip_alive_check and _cdp_alive(port):
         return True
     chrome = find_chrome()
     if not chrome:
@@ -620,14 +725,17 @@ def ensure_cdp_browser(profile_dir, port=9333, url=PAGE_URL, wait=22):
     deadline = time.time() + wait
     while time.time() < deadline:
         if _cdp_alive(port):
-            time.sleep(1.5)
+            time.sleep(0.5)
             return True
-        time.sleep(0.6)
+        time.sleep(0.25)
     return False
 
 
 def _pick_annto_target(port, timeout=5):
-    r = requests.get("http://127.0.0.1:%d/json" % int(port), timeout=timeout)
+    base = _cdp_base_url(port, timeout=timeout)
+    if not base:
+        return None
+    r = requests.get(base + "/json", timeout=timeout, proxies=_NO_PROXY)
     targets = r.json() or []
     pages = [t for t in targets if t.get("type") == "page"]
     pages.sort(key=lambda t: (0 if "annto" in (t.get("url") or "") else 1))
@@ -790,18 +898,26 @@ class AnntoAccountPool:
             return {k: dict(v) for k, v in self._login.items()}
 
     # ---------- 查询 ----------
-    def query_by_page(self, start_dt, end_dt, page_size=100, max_pages=200, extra_param=None):
+    def query_by_page(self, start_dt, end_dt, page_size=100, max_pages=200, extra_param=None,
+                      on_progress=None, cancel_check=None):
         merged = []
         seen = set()
         errors = []
         results = []
         accs = self.enabled_accounts()
         primary = self.primary()
-        for acc in accs:
+        for idx_a, acc in enumerate(accs):
+            if cancel_check:
+                cancel_check()
             cli = acc["client"]
+            if on_progress:
+                try:
+                    on_progress("account_start", acc["name"], idx_a + 1, len(accs), 0)
+                except Exception:
+                    pass
             try:
                 rows = cli.query_by_page(start_dt, end_dt, page_size=page_size, max_pages=max_pages,
-                                         extra_param=extra_param)
+                                         extra_param=extra_param, on_progress=on_progress, cancel_check=cancel_check)
             except AnntoError as exc:
                 msg = str(exc)
                 errors.append("%s：%s" % (acc["name"], msg))
@@ -810,6 +926,11 @@ class AnntoAccountPool:
                 with self._lock:
                     self._status[acc["id"]] = {"ok": False, "message": msg,
                                                "checkedAt": time.strftime("%Y-%m-%d %H:%M:%S")}
+                if on_progress:
+                    try:
+                        on_progress("account_error", acc["name"], idx_a + 1, len(accs), msg)
+                    except Exception:
+                        pass
                 if primary is not None and acc["id"] == primary["id"]:
                     with self._lock:
                         self._errors = errors
@@ -818,6 +939,11 @@ class AnntoAccountPool:
                 continue
             results.append({"id": acc["id"], "name": acc["name"], "ok": True,
                             "count": len(rows or []), "needLogin": False, "message": ""})
+            if on_progress:
+                try:
+                    on_progress("account_done", acc["name"], idx_a + 1, len(accs), len(rows or []))
+                except Exception:
+                    pass
             with self._lock:
                 self._status[acc["id"]] = {"ok": True, "message": "凭据有效",
                                            "checkedAt": time.strftime("%Y-%m-%d %H:%M:%S")}
@@ -909,6 +1035,7 @@ class AnntoAccountPool:
                 "refresh": acc["refresh"], "cookiesFile": os.path.basename(acc["cookiesPath"]),
                 "hasBrowserProfile": bool(acc.get("browserProfile")),
                 "savedAt": cs.get("savedAt") or "", "source": cs.get("source") or "",
+                "loginUser": cs.get("loginUser") or "",
                 "earliestExpiresAt": cs.get("earliestExpiresAt") or "",
                 "earliestExpiresInSec": cs.get("earliestExpiresInSec", -1),
                 "ok": st.get("ok"), "message": st.get("message") or "", "checkedAt": st.get("checkedAt") or "",
@@ -929,8 +1056,9 @@ class AnntoAccountPool:
                                        "checkedAt": time.strftime("%Y-%m-%d %H:%M:%S")}
         return {"ok": bool(ok), "id": acc["id"], "name": acc["name"], "message": msg or ""}
 
-    def start_login(self, aid, log=lambda m: None, timeout=600):
-        """打开各自独立的 Edge/Chrome 窗口供人工登录安得账号，登录完成后自动捕获 Cookie、校验并关窗。"""
+    def start_login(self, aid, log=lambda m: None, timeout=600, fresh=False):
+        """打开各自独立的 Edge/Chrome 窗口供人工登录安得账号，登录完成后自动捕获 Cookie、校验并关窗。
+        fresh=True 时先清理该槽位自身的浏览器登录缓存，便于切换不同账号。"""
         acc = self.get_account(aid)
         if not acc:
             raise AnntoError("未找到安得账号：%s" % aid)
@@ -940,11 +1068,20 @@ class AnntoAccountPool:
             self._login[aid] = {"state": "waiting", "message": "请在弹出的窗口里登录安得【%s】账号" % acc["name"]}
 
         def _worker():
-            port = int(acc.get("browserPort") or (9331 if aid == "main" else 9332))
+            pref_port = int(acc.get("browserPort") or (9331 if aid == "main" else 9332))
             prof = acc.get("browserProfile") or os.path.join(PROFILES_DIR, "annto-%s" % aid)
+            if fresh:
+                if _cdp_alive(pref_port, timeout=1.0):
+                    _close_cdp_browser(pref_port)
+                    time.sleep(0.9)
+                clear_profile_session(prof)
+                reused = False
+            else:
+                reused = _cdp_alive(pref_port, timeout=1.0)
+            port = pref_port if reused else _pick_free_port(pref_port)
             cli = acc["client"]
             try:
-                if not ensure_cdp_browser(prof, port=port, url=PAGE_URL, wait=25):
+                if not reused and not ensure_cdp_browser(prof, port=port, url=PAGE_URL, wait=25, skip_alive_check=True):
                     raise AnntoError("未能在端口 %d 拉起独立 Edge/Chrome 窗口" % port)
                 deadline = time.time() + int(timeout or 600)
                 while time.time() < deadline:
@@ -955,15 +1092,34 @@ class AnntoAccountPool:
                         return
                     res = read_cookies_via_cdp(port=port, reload_page=False, timeout=12)
                     if res.get("ok") and res.get("cookies"):
+                        new_user = _extract_annto_login_user(res["cookies"])
+                        dup_acc = None
+                        if new_user:
+                            for other in self.enabled_accounts():
+                                if other["id"] == aid:
+                                    continue
+                                other_u = other["client"].cookie_summary().get("loginUser") or ""
+                                if other_u and other_u.lower() == new_user.lower():
+                                    dup_acc = other
+                                    break
+                        if dup_acc is not None:
+                            with self._lock:
+                                self._login[aid] = {
+                                    "state": "failed",
+                                    "message": "检测到登录的是【%s】，该用户名已在「%s」登录，请在窗口内退出并改登其他账号" % (
+                                        new_user, dup_acc["name"]),
+                                }
+                            log("annto login %s rejected duplicate user %s (already in %s)" % (aid, new_user, dup_acc["id"]))
+                            return
                         cli.save(res["cookies"], source="edge-cdp")
                         ok, msg = cli.probe()
                         if ok:
                             with self._lock:
                                 self._status[aid] = {"ok": True, "message": "凭据有效",
                                                      "checkedAt": time.strftime("%Y-%m-%d %H:%M:%S")}
-                                self._login[aid] = {"state": "ok", "message": "登录成功"}
+                                self._login[aid] = {"state": "ok", "message": "登录成功（%s）" % (new_user or acc["name"])}
                             _close_cdp_browser(port)
-                            log("annto login %s: ok" % aid)
+                            log("annto login %s: ok (%s)" % (aid, new_user or "-"))
                             return
                     time.sleep(2.0)
                 with self._lock:

@@ -26,6 +26,7 @@ from collections import defaultdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import runtime_env
+from progress_bus import PROGRESS, JobCancelledError
 
 runtime_env.add_libs_path()
 
@@ -829,7 +830,7 @@ def _dests_need_recv_split(info):
     return False
 
 
-def enrich_anto_items(summary_rows, detail_rows, fetch=None):
+def enrich_anto_items(summary_rows, detail_rows, fetch=None, job_id=None):
     """为已确认/已发车的 CP 补商品维度汇总，并挂到明细行（单 CP）与汇总行（整趟合并）。
 
     - 明细行（CP）已确认（日期非空）且缓存里没有 → 调 queryItemList（每单一次，1~2 秒节流），成功后长期缓存；
@@ -840,6 +841,9 @@ def enrich_anto_items(summary_rows, detail_rows, fetch=None):
     cache = _anto_items_load()
     dirty = False
     cp_info = {}
+    need_fetch_cps = []
+    cached_hits = 0
+    seen_need = set()
     for d in detail_rows or []:
         cp = clean(d.get("cp单号"))
         if not cp:
@@ -847,29 +851,55 @@ def enrich_anto_items(summary_rows, detail_rows, fetch=None):
         cached = cache.get(cp)
         if cached and "dests" in cached and cached.get("destSplit"):
             cp_info[cp] = cached
+            cached_hits += 1
             continue
         if cached and "dests" in cached and not _dests_need_recv_split(cached):
             cached["destSplit"] = 2   # 旧缓存同址客户渠道一致，可直接沿用
             cp_info[cp] = cached
+            cached_hits += 1
             dirty = True
             continue
         if not clean(d.get("日期")):
             if cached:
                 cp_info[cp] = cached
             continue  # 未确认/未发车：数据还没装车，不查
-        try:
-            info = fetch(cp)
-        except Exception as exc:
-            log("anto query_items failed %s: %s" % (cp, exc))
-            info = None
-        if not info or not (info.get("cats") or info.get("whs")):
-            continue
-        info["at"] = state_now()
-        cache[cp] = info
-        cp_info[cp] = info
-        dirty = True
-    if dirty:
-        _anto_items_save(cache)
+        if cp not in seen_need:
+            seen_need.add(cp)
+            need_fetch_cps.append(cp)
+
+    if job_id:
+        est = ("，预计约 %d 秒" % max(2, int(len(need_fetch_cps) * 1.3))) if need_fetch_cps else ""
+        PROGRESS.emit(
+            job_id,
+            "安得 · 商品明细：缓存命中 %d 张，需联网新补 %d 张%s" % (cached_hits, len(need_fetch_cps), est),
+            pct=48,
+        )
+    try:
+        total_need = max(1, len(need_fetch_cps))
+        for idx_c, cp in enumerate(need_fetch_cps, 1):
+            PROGRESS.check_cancelled(job_id)
+            if job_id:
+                PROGRESS.emit(
+                    job_id,
+                    "安得 · 补全商品明细 %d/%d：%s" % (idx_c, len(need_fetch_cps), cp),
+                    pct=48 + int(34.0 * idx_c / total_need),
+                )
+            try:
+                info = fetch(cp)
+            except JobCancelledError:
+                raise
+            except Exception as exc:
+                log("anto query_items failed %s: %s" % (cp, exc))
+                info = None
+            if not info or not (info.get("cats") or info.get("whs")):
+                continue
+            info["at"] = state_now()
+            cache[cp] = info
+            cp_info[cp] = info
+            dirty = True
+    finally:
+        if dirty:
+            _anto_items_save(cache)
     # 未确认/未发车的 CP 不查明细接口；若该 CP 的仓库名只指向单一品类（如「厨热基地仓」「家用基地仓」），
     # 用 CP 自己的方数/台数直接兜底归到该品类（不缓存，仅本次内存），让多 CP 趟的品类构成尽量完整。
     fallback_cats = {}
@@ -1523,34 +1553,62 @@ def refresh_default_keys(state):
     return state
 
 
-def annotate_hold_rows(state, hist=None):
+def annotate_hold_rows(state, hist=None, keep_prev_on_unverified=False):
     """v3.22：在操作台信息栏标记「会被自动发送扣留」的未发送车辆（本轮 CP 未全部装车/在途）。
 
     只做展示标记：扣留行仍不自动发群、也不默认勾选；发送逻辑本身不变（自动发送仍会扣留，
     人工在操作台勾选后点发送仍可按勾选强制发送）。
+    当 keep_prev_on_unverified=True（手动发完某辆车后刷新）且安得回查失败/无该车数据时，
+    保守保留未发送车辆原有的扣留标记，避免离线或会话过期把没齐套的车误释放成可发送。
     """
-    _clear_held_marks(state)
     rows = state.get("summaryRows") or []
+    prev_held = {}
+    if keep_prev_on_unverified:
+        for r in rows:
+            if r.get("_held"):
+                prev_held[summary_row_key(r)] = (
+                    r.get("_heldReason") or "",
+                    list(r.get("_heldPending") or []),
+                    r.get("_heldCar") or "",
+                )
+    _clear_held_marks(state)
     if hist is None:
         hist = load_history()
     unsent = [r for r in rows if not r.get("_sent") and not r.get("_autoSendBlocked")]
     deferred = []
+    checked_cars = set()
+    checked_rule_keys = set()
     if unsent:
         rule_targets = [r for r in unsent if site_driver_plate_rule(r) and clean(r.get("司机名字"))]
         normal_targets = [r for r in unsent if not (site_driver_plate_rule(r) and clean(r.get("司机名字")))]
         try:
             if normal_targets:
-                _, d1 = prepare_auto_units(normal_targets, state, hist)
+                _, d1 = prepare_auto_units(normal_targets, state, hist, checked_cars=checked_cars)
                 deferred.extend(d1)
         except Exception as exc:
             log("annotate hold (normal) failed: %s" % exc)
         try:
             if rule_targets:
-                _, d2 = prepare_auto_rule_units(state, rule_targets, hist)
+                _, d2 = prepare_auto_rule_units(state, rule_targets, hist, checked_keys=checked_rule_keys)
                 deferred.extend(d2)
         except Exception as exc:
             log("annotate hold (rule) failed: %s" % exc)
     apply_deferred_marks(deferred)
+    if keep_prev_on_unverified and prev_held:
+        for r in unsent:
+            if r.get("_held"):
+                continue
+            rk = summary_row_key(r)
+            if rk not in prev_held:
+                continue
+            is_rule = site_driver_plate_rule(r) and clean(r.get("司机名字"))
+            verified = (rk in checked_rule_keys) if is_rule else (clean(r.get("车牌号")) in checked_cars)
+            if not verified:
+                reason, pend, hcar = prev_held[rk]
+                r["_held"] = True
+                r["_heldReason"] = reason
+                r["_heldPending"] = pend
+                r["_heldCar"] = hcar
     refresh_default_keys(state)
     return state
 
@@ -2798,6 +2856,12 @@ def process_rows(raw_rows, include_pending=True, by_trip=True, confirm_start=Non
                 if _op:
                     ocr_stat[_op] = ocr_stat.get(_op, 0) + 1
             ocr_plate = max(ocr_stat.items(), key=lambda kv: kv[1])[0] if ocr_stat else ""
+            st_seen = []
+            for x in vs:
+                sn = clean(x.get("_status"))
+                if sn and sn not in st_seen:
+                    st_seen.append(sn)
+            st_seen.sort(key=lambda s: STATUS_ORDER.index(s) if s in STATUS_ORDER else 99)
             summary_rows.append({
                 "日期": minute_part(max(disp_times)) if disp_times else "",
                 "服务平台": first["服务平台"],
@@ -2810,6 +2874,8 @@ def process_rows(raw_rows, include_pending=True, by_trip=True, confirm_start=Non
                 "毛重": round(sum(x["毛重"] for x in vs), 3),
                 "cp单号": uniq_join([x["cp单号"] for x in vs], "、"),
                 "收货地址": uniq_join([x["收货地址"] for x in vs], "；"),
+                "_status": " / ".join(st_seen),
+                "_statuses": st_seen,
                 "_trip": ti,
                 "_whNames": wh_names,
                 "_accountId": clean(first.get("_accountId")),
@@ -2847,6 +2913,10 @@ def process_rows(raw_rows, include_pending=True, by_trip=True, confirm_start=Non
             out["_accountId"] = clean(r.get("_accountId"))
         if r.get("_accountName"):
             out["_accountName"] = clean(r.get("_accountName"))
+        if r.get("_status"):
+            out["_status"] = clean(r.get("_status"))
+        if r.get("_statuses"):
+            out["_statuses"] = list(r.get("_statuses") or [])
         return out
 
     return {
@@ -3029,23 +3099,47 @@ def human_size(n):
     return "%.2f MB" % (n / 1024.0 / 1024.0)
 
 
-def query_annto_range(q_start, q_end, extra_param=None, chunk_days=55):
+def query_annto_range(q_start, q_end, extra_param=None, chunk_days=55, job_id=None):
     """查询安得发车单；上游接口单次跨度不能超过 62 天，超长区间自动拆成多个时间窗口后再合并去重。"""
+    def _on_prog(kind, acc_name, a, b, c):
+        if not job_id:
+            return
+        if kind == "account_start":
+            PROGRESS.emit(job_id, "安得 · 开始拉取账号【%s】（%d/%d）…" % (acc_name, a, b), pct=10 + int(25.0 * (a - 1) / max(1, b)))
+        elif kind == "page":
+            PROGRESS.emit(job_id, "安得 · 【%s】第 %d 页已拉 %d 单（累计 %d 单）" % (acc_name, a, b, c))
+        elif kind == "account_done":
+            PROGRESS.emit(job_id, "安得 · 【%s】拉取完成，共 %d 单" % (acc_name, c), pct=10 + int(28.0 * a / max(1, b)))
+        elif kind == "account_error":
+            PROGRESS.emit(job_id, "安得 · 【%s】查询失败：%s" % (acc_name, c))
+
+    def _cancel():
+        if job_id:
+            PROGRESS.check_cancelled(job_id)
+
+    def _call(cs, ce):
+        if job_id:
+            return ANNTO.query_by_page(cs, ce, extra_param=extra_param, on_progress=_on_prog, cancel_check=_cancel)
+        return ANNTO.query_by_page(cs, ce, extra_param=extra_param)
+
     try:
         s_day = datetime.datetime.strptime(str(q_start)[:10], "%Y-%m-%d").date()
         e_day = datetime.datetime.strptime(str(q_end)[:10], "%Y-%m-%d").date()
     except Exception:
-        return ANNTO.query_by_page(q_start, q_end, extra_param=extra_param)
+        return _call(q_start, q_end)
     if (e_day - s_day).days <= chunk_days:
-        return ANNTO.query_by_page(q_start, q_end, extra_param=extra_param)
+        return _call(q_start, q_end)
     merged = []
     seen = set()
     cur = s_day
     while cur <= e_day:
+        _cancel()
         nxt = min(e_day, cur + datetime.timedelta(days=chunk_days))
         cs = cur.strftime("%Y-%m-%d") + " 00:00:00"
         ce = nxt.strftime("%Y-%m-%d") + " 23:59:59"
-        part = ANNTO.query_by_page(cs, ce, extra_param=extra_param)
+        if job_id:
+            PROGRESS.emit(job_id, "安得 · 分段拉取 %s ~ %s …" % (cs[:10], ce[:10]))
+        part = _call(cs, ce)
         for r in part or []:
             rid = r.get("id") if r.get("id") is not None else r.get("dispatchNo")
             key = ("id", rid) if r.get("id") is not None else ("cp", str(r.get("dispatchNo") or ""))
@@ -3059,13 +3153,15 @@ def query_annto_range(q_start, q_end, extra_param=None, chunk_days=55):
 
 
 def run_export_data(start, end, include_pending=True, trigger="console", param_extra=None,
-                    filter_echo=None, query_range=None, tag_suffix="", save_local=True):
+                    filter_echo=None, query_range=None, tag_suffix="", save_local=True, job_id=None):
     """直连接口查询 → 整理按车数据 → 生成供企业微信发送的 CSV/ZIP → 更新最近状态。返回 state dict。
 
     save_local=False 时不在这里保存本地 Excel：推送流程在发送完成后调用 push_save_after_send，
     只有本轮有新信息才保存一份 Excel（v3.24）。"""
     if not EXPORT_LOCK.acquire(blocking=False):
         raise BusyError("已有导出任务正在进行，请稍候再试。")
+    if job_id:
+        PROGRESS.start("annto", "正在联网查询安得（%s ~ %s）" % (start, end), job_id=job_id)
     try:
         t0 = time.time()
         # 导出日期语义 = 确认（最后 CP 发车）时间：接口按创建时间向前多取 CONFIRM_LOOKBACK_DAYS 天，
@@ -3077,7 +3173,10 @@ def run_export_data(start, end, include_pending=True, trigger="console", param_e
             raise ValueError("导出日期范围无效")
         q_start = (_sd - datetime.timedelta(days=CONFIRM_LOOKBACK_DAYS)).strftime("%Y-%m-%d") + " 00:00:00"
         q_end = _ed.strftime("%Y-%m-%d") + " 23:59:59"
-        raw_rows = query_annto_range(q_start, q_end, extra_param=param_extra)
+        if job_id:
+            PROGRESS.emit(job_id, "安得 · 拉取发车单区间 %s ~ %s（含前推 %d 天防漏跨日单）" % (q_start[:10], q_end[:10], CONFIRM_LOOKBACK_DAYS), pct=6)
+        raw_rows = query_annto_range(q_start, q_end, extra_param=param_extra, job_id=job_id)
+        PROGRESS.check_cancelled(job_id)
         acc_errors = list(ANNTO.last_errors()) if hasattr(ANNTO, "last_errors") else []
         acc_results = list(ANNTO.last_results()) if hasattr(ANNTO, "last_results") else []
         data_complete = not bool(acc_errors)
@@ -3085,11 +3184,17 @@ def run_export_data(start, end, include_pending=True, trigger="console", param_e
         # v3.23：只入 Excel 的平台（如佛山基干中心）单独整理，不进操作台表格、不参与发送
         raw_rows, raw_excel_only = split_excel_only_rows(raw_rows)
         update_meta_from_rows(raw_rows)
+        if job_id:
+            PROGRESS.emit(job_id, "安得 · 共拉回 %d 条原始记录，正在按车归并…" % len(raw_rows), pct=42)
         processed = process_rows(raw_rows, include_pending=include_pending,
                                  confirm_start=str(start)[:10], confirm_end=str(end)[:10])
+        if job_id:
+            PROGRESS.emit(job_id, "安得 · 归并得到 %d 辆车 / %d 张 CP" % (processed["stats"]["vehicles"], processed["stats"]["orders"]), pct=46)
         # v3.35：已发车/已确认的 CP 补商品维度明细（品类方数/台数 + 各仓方数），结果长期缓存
         try:
-            enrich_anto_items(processed["summaryRows"], processed["detailRows"])
+            enrich_anto_items(processed["summaryRows"], processed["detailRows"], job_id=job_id)
+        except JobCancelledError:
+            raise
         except Exception as exc:
             log("enrich anto items failed: %s" % exc)
         stats = processed["stats"]
@@ -3173,8 +3278,11 @@ def run_export_data(start, end, include_pending=True, trigger="console", param_e
         }
 
         # 附上每车「是否已发送/已保存」状态（默认只勾选未发送的新车）
+        PROGRESS.check_cancelled(job_id)
         annotate_rows(state)
         # v3.22：标记会被自动发送扣留的车辆（仅展示，不改变发送行为）
+        if job_id:
+            PROGRESS.emit(job_id, "安得 · 正在核对未齐套扣留单据…", pct=88)
         try:
             annotate_hold_rows(state)
         except Exception as exc:
@@ -3193,10 +3301,21 @@ def run_export_data(start, end, include_pending=True, trigger="console", param_e
                               "message": "仅推送时保存 Excel（本轮有新信息才保存，无新信息不保存）"}
 
         persist_state(state)
+        cost = time.time() - t0
         log("export ok trigger=%s range=%s~%s includePending=%s filters=%s orders=%d vehicles=%d excelOnlyRows=%d cost=%.2fs" % (
             trigger, q_start, q_end, include_pending, len(param_extra or {}),
-            stats["orders"], stats["vehicles"], len(state.get("excelOnlySummaryRows") or []), time.time() - t0))
+            stats["orders"], stats["vehicles"], len(state.get("excelOnlySummaryRows") or []), cost))
+        if job_id:
+            PROGRESS.finish(job_id, ok=True, message="安得查询完成：%d 辆车 / %d 单（耗时 %.1f 秒）" % (stats["vehicles"], stats["orders"], cost))
         return state
+    except JobCancelledError as exc:
+        if job_id:
+            PROGRESS.finish(job_id, ok=False, cancelled=True, message=str(exc))
+        raise
+    except Exception as exc:
+        if job_id:
+            PROGRESS.finish(job_id, ok=False, message=str(exc))
+        raise
     finally:
         EXPORT_LOCK.release()
 
@@ -3703,7 +3822,7 @@ def fetch_vehicle_orders_bulk(cars, days=None, end_date=None):
     return out
 
 
-def prepare_auto_units(targets, state, hist):
+def prepare_auto_units(targets, state, hist, checked_cars=None):
     """自动发送前逐车核对「本轮 CP 是否都已装车/在途」并合并同车多个 CP。
 
     「本轮」= 该车按抵达切分趟次后，本行 CP 所在的那一趟以及之后的各趟
@@ -3757,6 +3876,8 @@ def prepare_auto_units(targets, state, hist):
         if not own_idx:
             units.append(fallback(row))
             continue
+        if checked_cars is not None:
+            checked_cars.add(car)
         # 本轮：本行 CP 所在那一趟（上一次抵达之后、下一次抵达之前这一轮）；行内经多趟合并时取覆盖范围
         scope = trips[min(own_idx):max(own_idx) + 1]
         pending = []
@@ -3816,7 +3937,7 @@ def prepare_auto_units(targets, state, hist):
     return units, deferred
 
 
-def prepare_auto_rule_units(state, rule_targets, hist):
+def prepare_auto_rule_units(state, rule_targets, hist, checked_keys=None):
     """自动发送（口令/定时推送）里，适用「按司机合并」规则的平台（芜湖清水基干中心）：
     同司机同批未发送的行合并成一条信息（车牌按 30 天匹配次数 + 本批最大体积双依据判定）；
     合并前按司机做齐套检查：该司机近 7 天还有未完成装车/在途、且未发送过的 CP → 整批先扣住。
@@ -3841,8 +3962,13 @@ def prepare_auto_rule_units(state, rule_targets, hist):
         grouped[ck].append(r)
     try:
         hist_data = plate_history()
+        hist_ok = isinstance(hist_data, dict) and bool(hist_data)
     except Exception:
         hist_data = {}
+        hist_ok = False
+    if checked_keys is not None and hist_ok:
+        for r in rule_targets:
+            checked_keys.add(summary_row_key(r))
     pending_by = {}
     for p in (hist_data or {}).get("pending") or []:
         pending_by.setdefault((clean(p.get("site")), clean(p.get("driver"))), []).append(p)
@@ -3903,7 +4029,7 @@ def deliver_wecom(state, chatid=None, req_id=None, origin_chatid=None, keys=None
         SEND_LOCK.release()
 
 
-def send_selected_personal(state, keys, target):
+def send_selected_personal(state, keys, target, custom_messages=None):
     """v3.54 把勾选的车辆信息发送到个人企业微信会话（机器人单聊）。
     与发群相互独立：不标记已发送、不保存 Excel、不改动状态，群推送/补发不受影响。"""
     tid = resolve_personal_target(target)
@@ -4271,11 +4397,15 @@ def _deliver_wecom_locked(state, chatid=None, req_id=None, origin_chatid=None, k
             log("deliver webhook failed (sent %d/%d): %s" % (sent_count[0], total, exc))
 
     if ok_send:
-        # v3.22：刷新扣留标记（已发出的行不再是扣留；本次被扣留的行标出来供信息栏查看）
+        # v3.22：刷新扣留标记（已发出的行不再是扣留；手动发送时重算未发送车辆的扣留状态，防止未齐套车辆变成可发送）
         try:
-            _clear_held_marks(state)
-            apply_deferred_marks(deferred)
-            refresh_default_keys(state)
+            if explicit:
+                annotate_hold_rows(state, keep_prev_on_unverified=True)
+            else:
+                _clear_held_marks(state)
+                apply_deferred_marks(deferred)
+                refresh_default_keys(state)
+            persist_state(state)
         except Exception as exc:
             log("refresh hold marks after send failed: %s" % exc)
         res["selectedKeys"] = unit_row_keys(units)
@@ -5223,6 +5353,10 @@ class Handler(BaseHTTPRequestHandler):
             self._send_file(fp, ctype)
             return
 
+        if path == "/api/v2/progress/stream":
+            self._handle_progress_stream(parsed)
+            return
+
         if path.startswith("/api/v2/"):
             self._handle_v2("GET", parsed)
             return
@@ -5320,6 +5454,22 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self._send_json({"ok": False, "message": "Not Found"}, 404)
 
+    # ----- 按需 SSE 进度流（任务结束后自动关闭连接） -----
+    def _handle_progress_stream(self, parsed):
+        qs = {k: v[-1] for k, v in urllib.parse.parse_qs(parsed.query or "").items()}
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        self.send_header("Cache-Control", "no-cache, no-transform")
+        self.send_header("Connection", "close")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+        try:
+            for chunk in PROGRESS.iter_sse(job_id=qs.get("jobId") or None, scope=qs.get("scope") or None):
+                self.wfile.write(chunk.encode("utf-8"))
+                self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, OSError):
+            pass
+
     # ----- 新版十屏工作台聚合接口（/api/v2/*） -----
     def _handle_v2(self, method, parsed):
         if WORKBENCH_API is None:
@@ -5398,6 +5548,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"ok": False, "message": str(exc)}, 400)
             return
         send_to_wecom = req["send_to_wecom"]
+        job_id = str(body.get("jobId") or "").strip() or None
         has_extra = bool(req["param_extra"]) or not req["include_pending"]
         tag_suffix = "筛选" if has_extra else ""
         # 手动查询（不发群）同一条件 60 秒内直接复用缓存；要发群/发送的流程必须重新查询
@@ -5406,13 +5557,19 @@ class Handler(BaseHTTPRequestHandler):
         if not send_to_wecom and not body.get("force"):
             cached = export_cache_get(cache_key)
             if cached is not None:
+                if job_id:
+                    PROGRESS.start("annto", "查询安得（命中 60 秒缓存）", job_id=job_id)
+                    PROGRESS.finish(job_id, ok=True, message="安得命中 60 秒查询缓存，共 %d 辆" % len(cached.get("summaryRows") or []))
                 self._send_json(cached, 200)
                 return
 
         try:
             state = run_export_data(req["start"], req["end"], req["include_pending"], trigger="console",
                                     param_extra=req["param_extra"], filter_echo=req["echo"],
-                                    tag_suffix=tag_suffix, save_local=False)
+                                    tag_suffix=tag_suffix, save_local=False, job_id=job_id)
+        except JobCancelledError as exc:
+            self._send_json({"ok": False, "cancelled": True, "message": str(exc)}, 200)
+            return
         except BusyError as exc:
             self._send_json({"ok": False, "message": str(exc)}, 409)
             return
@@ -5484,7 +5641,7 @@ class Handler(BaseHTTPRequestHandler):
         if body.get("personal"):
             # v3.54：发送到个人（机器人单聊），不改已发送状态、不存 Excel
             ptarget = str(body.get("personalTarget") or body.get("target") or "").strip()
-            res = send_selected_personal(state, keys, ptarget)
+            res = send_selected_personal(state, keys, ptarget, custom_messages=custom_messages)
             self._send_json({"ok": bool(res.get("ok")), "wecom": res, "message": res.get("message") or ""},
                             200 if res.get("ok") else 400)
             return

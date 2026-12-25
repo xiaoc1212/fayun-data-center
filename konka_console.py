@@ -104,7 +104,7 @@ def build_row(acc, transport, waybills, items):
     }
 
 
-def fetch_account(key, start, end):
+def fetch_account(key, start, end, job_id=None, pct_base=10, pct_span=40):
     """取一个账号的数据。三个列表缺一不可：任何一个失败，这个账号就整体报错，不展示残缺结果。"""
     acc = KA.load_account(key)
     if not acc.get("headers"):
@@ -114,12 +114,16 @@ def fetch_account(key, start, end):
 
     first = back(LOOKBACK_DAYS)
     orders_first = back(LOOKBACK_DAYS * 2)   # 运单和订单比配载单建得早
-    transports = KA.query_all(acc, KA.API_TRANSPORT, KA.query_body(acc, first, end))
+    KA.PROGRESS.check_cancelled(job_id)
+    KA.PROGRESS.emit(job_id, "%s · 正在拉取运输单…" % acc["name"], pct=pct_base)
+    transports = KA.query_all(acc, KA.API_TRANSPORT, KA.query_body(acc, first, end), job_id=job_id, stage_label="运输单")
     waybills, items = {}, {}
     if transports:
-        for w in KA.query_all(acc, KA.API_WAYBILL, KA.query_body(acc, orders_first, end, prefix="")):
+        KA.PROGRESS.emit(job_id, "%s · 运输单 %d 车，正在拉取运单…" % (acc["name"], len(transports)), pct=pct_base + int(pct_span * 0.35))
+        for w in KA.query_all(acc, KA.API_WAYBILL, KA.query_body(acc, orders_first, end, prefix=""), job_id=job_id, stage_label="运单"):
             waybills.setdefault(clean(w.get("allocateNumber")), []).append(w)
-        for i in KA.query_all(acc, KA.API_ORDER_ITEMS, KA.query_body(acc, orders_first, end, prefix="")):
+        KA.PROGRESS.emit(job_id, "%s · 正在拉取订单明细报表…" % acc["name"], pct=pct_base + int(pct_span * 0.7))
+        for i in KA.query_all(acc, KA.API_ORDER_ITEMS, KA.query_body(acc, orders_first, end, prefix=""), job_id=job_id, stage_label="明细报表"):
             items.setdefault(clean(i.get("allocateNumber")), []).append(i)
     rows = []
     for t in transports:
@@ -129,29 +133,41 @@ def fetch_account(key, start, end):
         row = build_row(acc, t, waybills.get(no) or [], items.get(no) or [])
         if start <= row["_day"] <= end:
             rows.append(row)
+    KA.PROGRESS.emit(
+        job_id,
+        "%s · 窗口内拉回 %d 车，落在 %s ~ %s 共 %d 辆" % (acc["name"], len(transports), start, end, len(rows)),
+        pct=pct_base + pct_span,
+    )
     return rows
 
 
-def run_query(start, end, keys):
+def run_query(start, end, keys, job_id=None):
     if not QUERY_LOCK.acquire(blocking=False):
         raise KA.KonkaError("正在查询，请稍等")
+    if job_id:
+        KA.PROGRESS.start("konka", "正在联网查询康佳/新飞（%s ~ %s）" % (start, end), job_id=job_id)
     try:
         rows, results = [], []
-        for spec in KA.ACCOUNTS:
+        active_specs = [s for s in KA.ACCOUNTS if s["key"] in keys]
+        span = int(84 / max(1, len(active_specs)))
+        for idx_s, spec in enumerate(active_specs):
+            KA.PROGRESS.check_cancelled(job_id)
             key = spec["key"]
-            if key not in keys:
-                continue
             try:
-                got = fetch_account(key, start, end)
+                got = fetch_account(key, start, end, job_id=job_id, pct_base=10 + idx_s * span, pct_span=span)
                 rows.extend(got)
                 results.append({"key": key, "name": spec["name"], "ok": True, "count": len(got), "message": ""})
                 KA.update_account(key, status="online", lastMsg="", lastOkAt=KA.now_str())
+            except KA.JobCancelledError:
+                raise
             except KA.LoginExpired as exc:
                 results.append({"key": key, "name": spec["name"], "ok": False, "count": 0, "message": str(exc)})
+                KA.PROGRESS.emit(job_id, "%s · 登录已过期：%s" % (spec["name"], exc))
                 if KA.load_account(key).get("headers"):
                     KA.update_account(key, status="expired", lastMsg=str(exc))
             except Exception as exc:
                 results.append({"key": key, "name": spec["name"], "ok": False, "count": 0, "message": "查询失败：%s" % exc})
+                KA.PROGRESS.emit(job_id, "%s · 查询失败：%s" % (spec["name"], exc))
                 KA.update_account(key, lastMsg=str(exc))
         rows.sort(key=lambda r: (r["发车时间"] or r["装车时间"] or r["建单时间"], r["_key"]), reverse=True)
         state = {"ok": True, "empty": False, "start": start, "end": end, "queriedAt": KA.now_str(),
@@ -161,8 +177,19 @@ def run_query(start, end, keys):
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(state, f, ensure_ascii=False)
         os.replace(tmp, STATE_PATH)
-        _LOG[0]("konka query %s~%s %s" % (start, end, "；".join("%s %s" % (r["name"], r["count"] if r["ok"] else r["message"]) for r in results)))
+        summary = "；".join("%s %s" % (r["name"], r["count"] if r["ok"] else r["message"]) for r in results)
+        _LOG[0]("konka query %s~%s %s" % (start, end, summary))
+        if job_id:
+            KA.PROGRESS.finish(job_id, ok=True, message="康佳/新飞查询完成：%s" % summary)
         return state
+    except KA.JobCancelledError as exc:
+        if job_id:
+            KA.PROGRESS.finish(job_id, ok=False, cancelled=True, message=str(exc))
+        raise
+    except Exception as exc:
+        if job_id:
+            KA.PROGRESS.finish(job_id, ok=False, message=str(exc))
+        raise
     finally:
         QUERY_LOCK.release()
 
@@ -197,8 +224,11 @@ def handle_post(sub, body):
             keys = [k for k in (body.get("accounts") or known) if k in known]
             if not keys:
                 return 400, {"ok": False, "message": "请至少选择一个账号"}
-            return 200, dict(run_query(start, end, keys), accounts=KA.public_accounts())
+            job_id = str(body.get("jobId") or "").strip() or None
+            return 200, dict(run_query(start, end, keys, job_id=job_id), accounts=KA.public_accounts())
         return 404, {"ok": False, "message": "Not Found"}
+    except KA.JobCancelledError as exc:
+        return 200, {"ok": False, "cancelled": True, "message": str(exc)}
     except ValueError:
         return 400, {"ok": False, "message": "日期格式不对"}
     except KA.KonkaError as exc:

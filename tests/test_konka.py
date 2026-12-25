@@ -147,8 +147,16 @@ class KonkaCase(unittest.TestCase):
         got = KA.session_from_request(req)
         self.assertEqual(got["headers"], {"Authorization": "Bearer x", "tenantId": "2"})
         self.assertEqual(got["scope"], {"siteDataPermissionCode": "000001", "siteDataPermissionName": "站点"})
+        # 运单管理列表请求同样可直接完成登录捕获
+        got_wb = KA.session_from_request(dict(req, url=KA.SITE + KA.API_WAYBILL + "?pageNum=1"))
+        self.assertIsNotNone(got_wb)
+        self.assertEqual(got_wb["scope"]["siteDataPermissionCode"], "000001")
         self.assertIsNone(KA.session_from_request(dict(req, url=KA.SITE + "/api/other")))
         self.assertIsNone(KA.session_from_request(dict(req, headers={"tenantId": "2"})))
+        # 被动提取真实姓名 + 工号/用户名
+        nm, ac = KA.extract_user_identity({"code": 200, "data": {"user": {"realName": "测试甲", "userName": "YG00001"}}})
+        self.assertEqual((nm, ac), ("测试甲", "YG00001"))
+        self.assertEqual(KA.format_login_user(nm, ac), "测试甲（YG00001）")
 
     def run_login(self, key, scope):
         session = {"headers": {"Authorization": "tok-new", "tenantId": "1"}, "userAgent": "UA", "scope": scope}

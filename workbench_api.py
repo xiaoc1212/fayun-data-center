@@ -9,9 +9,11 @@ import json
 import os
 import subprocess
 import sys
+import threading
 
 import runtime_env
 from ledger_db import LedgerCorruptError
+from progress_bus import PROGRESS, JobCancelledError
 import ledger_migration
 
 
@@ -75,6 +77,7 @@ def _load_konka_state(S):
 
 def unified_accounts(S):
     """汇总安得(青佳/智链)、恒安(山东/上虞/芜湖)、康佳/新飞 共 7 个账号状态（不含任何密钥/令牌）。"""
+    remarks = S.LEDGER.get_account_remarks() if hasattr(S.LEDGER, "get_account_remarks") else {}
     out = []
     # 1) 安得账号池
     for a in S.ANNTO.account_statuses():
@@ -99,22 +102,33 @@ def unified_accounts(S):
             scope_parts.append("平台：" + "、".join(a["sites"]))
         if a.get("destCities"):
             scope_parts.append("报价 %d 城" % len(a["destCities"]))
+        default_name = "青佳" if a["id"] == "main" and "青佳" in a["name"] else ("智链" if a["id"] == "zhilian" and "智链" in a["name"] else a["name"])
+        remark = remarks.get(("annto", a["id"])) or ""
+        login_user = _clean(a.get("loginUser"))
+        raw_detail = a.get("message") or ("已存凭据" if has_cookie else "尚未登录")
+        detail = ("已登录：%s · %s" % (login_user, raw_detail)) if login_user else raw_detail
         out.append({
             "platform": "annto",
             "platformLabel": "安得",
             "key": a["id"],
-            "name": "青佳" if a["id"] == "main" and "青佳" in a["name"] else ("智链" if a["id"] == "zhilian" and "智链" in a["name"] else a["name"]),
+            "name": remark or default_name,
+            "defaultName": default_name,
+            "remark": remark,
             "fullName": a["name"],
+            "loginUser": login_user,
+            "loginAccount": login_user,
+            "identityKey": login_user.lower(),
             "carriers": a.get("carriers") or [],
             "scopeText": "；".join(scope_parts) if scope_parts else "全部平台（不含佛山发群）",
             "status": status,
             "badge": badge,
-            "detail": a.get("message") or ("已存凭据" if has_cookie else "尚未登录"),
+            "detail": detail,
             "expireAt": a.get("earliestExpiresAt") or "",
             "checkedAt": a.get("checkedAt") or a.get("savedAt") or "",
             "loginState": a.get("loginState") or "",
             "loginMessage": a.get("loginMessage") or "",
             "refreshMode": a.get("refresh") or "edge-cdp",
+            "duplicateOf": "",
         })
 
     # 2) 恒安三基地
@@ -132,21 +146,42 @@ def unified_accounts(S):
             else:
                 status = "nologin"
             badge = "需登录" if status in ("nologin", "expired") else ("快到期" if status == "expiring" else "")
+            default_name = a["name"]
+            remark = remarks.get(("hengan", a["key"])) or ""
+            uname = _clean(a.get("userName"))
+            uacc = _clean(a.get("loginAccount"))
+            tenant = _clean(a.get("tenant"))
+            if uname and uacc:
+                login_user = "%s（%s）" % (uname, uacc)
+            else:
+                login_user = uname or uacc
+            raw_detail = a.get("lastMsg") or ("尚未登录" if status == "nologin" else "")
+            if login_user:
+                detail = ("已登录：%s · %s" % (login_user, raw_detail)) if raw_detail else ("已登录：%s" % login_user)
+            else:
+                detail = raw_detail or "尚未登录"
+            id_key = ("%s|%s" % (uacc.lower(), tenant)) if uacc else ""
             out.append({
                 "platform": "hengan",
                 "platformLabel": "恒安",
                 "key": a["key"],
-                "name": a["name"],
-                "fullName": "恒安 · " + a["name"],
+                "name": remark or default_name,
+                "defaultName": default_name,
+                "remark": remark,
+                "fullName": "恒安 · " + (remark or default_name),
+                "loginUser": login_user,
+                "loginAccount": uacc,
+                "identityKey": id_key,
                 "scopeText": a.get("tenantName") or a["name"],
                 "status": status,
                 "badge": badge,
-                "detail": a.get("lastMsg") or (a.get("userName") or "尚未登录"),
+                "detail": detail,
                 "expireAt": a.get("expireAt") or "",
                 "checkedAt": a.get("lastCheckAt") or a.get("lastOkAt") or "",
                 "loginState": a.get("loginState") or "",
                 "loginMessage": a.get("loginMessage") or "",
                 "refreshMode": "edge-cdp",
+                "duplicateOf": "",
             })
 
     # 3) 康佳 / 新飞
@@ -156,22 +191,54 @@ def unified_accounts(S):
             raw_st = a.get("status") or "nologin"
             status = "online" if raw_st == "online" else ("expired" if raw_st in ("expired", "error") else "nologin")
             badge = "需登录" if status in ("nologin", "expired") else ""
+            default_name = a["name"]
+            remark = remarks.get(("konka", a["key"])) or ""
+            sname = _clean(a.get("scopeName"))
+            scode = _clean(a.get("scopeCode"))
+            luser = _clean(a.get("loginUser"))
+            lacct = _clean(a.get("loginAccount"))
+            scope_lbl = ("%s（%s）" % (sname, scode)) if (sname and scode) else (sname or scode)
+            login_user = ("%s / %s" % (luser, scope_lbl)) if (luser and scope_lbl) else (luser or scope_lbl)
+            raw_detail = a.get("lastMsg") or ("在线有效" if status == "online" else "尚未登录")
+            detail = ("已登录：%s · %s" % (login_user, raw_detail)) if (login_user and status != "nologin") else raw_detail
             out.append({
                 "platform": "konka",
                 "platformLabel": "康佳/新飞",
                 "key": a["key"],
-                "name": a["name"],
-                "fullName": "同创 TMS · " + a["name"],
+                "name": remark or default_name,
+                "defaultName": default_name,
+                "remark": remark,
+                "fullName": "同创 TMS · " + (remark or default_name),
+                "loginUser": login_user if status != "nologin" else "",
+                "loginAccount": lacct or scode or luser,
+                "identityKey": (scode or lacct or luser).lower() if status != "nologin" else "",
                 "scopeText": "独立账号 · 只读展示",
                 "status": status,
                 "badge": badge,
-                "detail": a.get("lastMsg") or ("在线有效" if status == "online" else "尚未登录"),
+                "detail": detail,
                 "expireAt": "",
                 "checkedAt": a.get("lastOkAt") or a.get("loginAt") or "",
                 "loginState": a.get("loginState") or "",
                 "loginMessage": a.get("loginMessage") or "",
                 "refreshMode": "edge-cdp",
+                "duplicateOf": "",
             })
+
+    # 检测同平台重复登录同一账号（标出 duplicateOf 提醒人工换号）
+    seen_ident = {}
+    for item in out:
+        ik = item.pop("identityKey", "")
+        if not ik:
+            continue
+        sig = (item["platform"], ik)
+        if sig in seen_ident:
+            first = seen_ident[sig]
+            item["duplicateOf"] = first["name"]
+            if not first.get("duplicateOf"):
+                first["duplicateOf"] = item["name"]
+            item["detail"] = "⚠️ 与「%s」重复登录同一账号 · %s" % (first["name"], item["detail"])
+        else:
+            seen_ident[sig] = item
     return out
 
 
@@ -231,7 +298,7 @@ def explain_annto_dest(S, addr, city=None, receivers=None, site=None, cat=None):
     return {"label": label, "reason": reason, "fallback": is_fallback}
 
 
-def _explain_annto_row(S, st, r):
+def _explain_annto_row(S, st, r, didx=None):
     reasons = []
     site = _clean(r.get("服务平台"))
     plate = _clean(r.get("车牌号"))
@@ -246,7 +313,7 @@ def _explain_annto_row(S, st, r):
         reasons.append({"title": "抬头车牌", "detail": "取订单当前车牌 %s" % (plate or "-")})
 
     # 简称来源
-    groups = S.vehicle_addresses(st, r)
+    groups = S.vehicle_addresses(r, didx if didx is not None else S.vehicle_detail_index(st))
     dest_notes = []
     has_fallback = False
     for g in groups[:3]:
@@ -333,8 +400,8 @@ def _annto_message_for_row(S, st, r):
     return ""
 
 
-def _destination_brief_annto(S, st, r):
-    groups = S.vehicle_addresses(st, r)
+def _destination_brief_annto(S, st, r, didx=None):
+    groups = S.vehicle_addresses(r, didx if didx is not None else S.vehicle_detail_index(st))
     site = _clean(r.get("服务平台"))
     labs = []
     for g in groups:
@@ -364,11 +431,12 @@ def build_overview(S):
 
     items = []
     # 1) 安得车辆
+    annto_didx = S.vehicle_detail_index(annto_st)
     for r in annto_st.get("summaryRows") or []:
         rk = r.get("_key") or S.summary_row_key(r)
         site = _clean(r.get("服务平台"))
         cid, gname, rwarn = S.route_resolve("annto", site)
-        reasons, has_fallback = _explain_annto_row(S, annto_st, r)
+        reasons, has_fallback = _explain_annto_row(S, annto_st, r, didx=annto_didx)
         msg_text = _annto_message_for_row(S, annto_st, r)
         acc_label = _clean(r.get("_accountName")) or ("智链" if r.get("_accountId") == "zhilian" else "青佳")
         is_sent = bool(r.get("_sent"))
@@ -410,11 +478,12 @@ def build_overview(S):
             "driver": _clean(r.get("司机名字")),
             "phone": _clean(r.get("电话")),
             "site": site,
-            "destination": _destination_brief_annto(S, annto_st, r),
+            "destination": _destination_brief_annto(S, annto_st, r, didx=annto_didx),
             "qty": r.get("台数") or 0,
             "volume": r.get("体积") or 0,
             "gross": r.get("毛重") or 0,
             "time": _clean(r.get("日期")),
+            "docStatus": _clean(r.get("_status")),
             "orderNo": _clean(r.get("cp单号")),
             "address": _clean(r.get("收货地址")),
             "sentAt": _clean(r.get("_sentAt")),
@@ -793,34 +862,60 @@ def execute_send_confirm(S, body):
     if not annto_keys and not hengan_keys:
         return 400, {"ok": False, "message": "没有可发送的安得或恒安车辆"}
 
+    job_id = _clean(body.get("jobId")) or None
+    total_units = len(annto_keys) + len(hengan_keys)
+    if job_id:
+        PROGRESS.start("send", "正在%s %d 辆车…" % ("发送到个人" if personal else "发送到企业微信群", total_units),
+                       job_id=job_id, cancellable=False)
+
     results = []
     all_ok = True
-    if annto_keys:
-        st = _load_annto_state(S, prefer_console=True)
-        if personal:
-            r = S.send_selected_personal(st, annto_keys, personal_target)
-        else:
-            r = S.deliver_wecom(st, keys=annto_keys, custom_messages=annto_custom)
-            S.push_save_after_send(st, r)
-        results.append({"platform": "annto", "result": r})
-        if not r.get("ok"):
-            all_ok = False
-    if hengan_keys and S.HENGAN_CONSOLE is not None:
-        H = S.HENGAN_CONSOLE
-        hst = _load_hengan_state(S)
-        if personal:
-            ks = set(hengan_keys)
-            rows = [rx for rx in (hst.get("summaryRows") or []) if rx.get("_key") in ks and rx.get("_sendable")]
-            r = H.deliver_personal(rows, personal_target, trigger="console")
-        else:
-            r = H.deliver(hst, keys=hengan_keys, trigger="console", custom_messages=hengan_custom)
-            H.push_save_after_send(hst, r)
-            H.annotate(hst)
-            H.persist_state(hst)
-        results.append({"platform": "hengan", "result": r})
-        if not r.get("ok"):
-            all_ok = False
+    try:
+        if annto_keys:
+            if job_id:
+                PROGRESS.emit(job_id, "安得 · 正在发送 %d 辆车（每车间隔约 3 秒）…" % len(annto_keys), pct=20)
+            st = _load_annto_state(S, prefer_console=True)
+            if personal:
+                r = S.send_selected_personal(st, annto_keys, personal_target, annto_custom)
+            else:
+                r = S.deliver_wecom(st, keys=annto_keys, custom_messages=annto_custom)
+                S.push_save_after_send(st, r)
+                try:
+                    S.persist_state(st)
+                except Exception as exc:
+                    S.log("persist annto state after send-confirm failed: %s" % exc)
+            results.append({"platform": "annto", "result": r})
+            if job_id:
+                PROGRESS.emit(job_id, "安得 · %s" % (r.get("message") or ("发送成功" if r.get("ok") else "发送失败")),
+                              pct=60 if hengan_keys else 95)
+            if not r.get("ok"):
+                all_ok = False
+        if hengan_keys and S.HENGAN_CONSOLE is not None:
+            if job_id:
+                PROGRESS.emit(job_id, "恒安 · 正在发送 %d 辆车…" % len(hengan_keys), pct=65 if annto_keys else 25)
+            H = S.HENGAN_CONSOLE
+            hst = _load_hengan_state(S)
+            if personal:
+                ks = set(hengan_keys)
+                rows = [rx for rx in (hst.get("summaryRows") or []) if rx.get("_key") in ks and rx.get("_sendable")]
+                r = H.deliver_personal(rows, personal_target, trigger="console", custom_messages=hengan_custom)
+            else:
+                r = H.deliver(hst, keys=hengan_keys, trigger="console", custom_messages=hengan_custom)
+                H.push_save_after_send(hst, r)
+                H.annotate(hst)
+                H.persist_state(hst)
+            results.append({"platform": "hengan", "result": r})
+            if job_id:
+                PROGRESS.emit(job_id, "恒安 · %s" % (r.get("message") or ("发送成功" if r.get("ok") else "发送失败")), pct=95)
+            if not r.get("ok"):
+                all_ok = False
+    except Exception as exc:
+        if job_id:
+            PROGRESS.finish(job_id, ok=False, message="发送异常：%s" % exc)
+        raise
     msg = "；".join((x["result"].get("message") or "") for x in results if x["result"].get("message"))
+    if job_id:
+        PROGRESS.finish(job_id, ok=all_ok, message=msg or "发送流程结束")
     return (200 if all_ok else 400), {"ok": all_ok, "results": results, "message": msg or "发送流程结束"}
 
 
@@ -982,13 +1077,14 @@ def preview_custom_rule_impact(S, rule):
         return 400, {"ok": False, "message": "请至少填写城市、地址关键词或客户关键词中的一项"}
 
     affected = []
+    didx = S.vehicle_detail_index(st)
     for r in st.get("summaryRows") or []:
         site = _clean(r.get("服务平台"))
         if scope == "wuhu" and "芜湖" not in site:
             continue
         if scope not in ("all", "wuhu") and scope not in site:
             continue
-        for g in S.vehicle_addresses(st, r):
+        for g in S.vehicle_addresses(r, didx):
             addr = g.get("addr") or ""
             c = _clean(g.get("city")) or S.delivery_city(addr)
             if rcity and c != rcity:
@@ -1021,8 +1117,11 @@ def preview_custom_rule_impact(S, rule):
 
 def handle_get(S, sub, qs=None):
     sub = (sub or "").strip("/")
+    qs = qs or {}
     if sub == "overview":
         return 200, build_overview(S)
+    if sub == "progress":
+        return 200, PROGRESS.snapshot(job_id=_clean(qs.get("jobId")) or None, scope=_clean(qs.get("scope")) or None)
     if sub == "accounts":
         return 200, {"ok": True, "accounts": unified_accounts(S)}
     if sub == "ledger/status":
@@ -1054,38 +1153,170 @@ def handle_post(S, sub, body):
         if sub == "accounts/login":
             plat = _clean(body.get("platform"))
             key = _clean(body.get("key") or body.get("account"))
+            fresh = bool(body.get("fresh"))
             if plat == "annto":
-                msg = S.ANNTO.start_login(key, log=S.log)
+                msg = S.ANNTO.start_login(key, log=S.log, fresh=fresh)
             elif plat == "hengan":
-                msg = S.HENGAN_CONSOLE.HA.start_login(key, log_fn=S.log)
+                msg = S.HENGAN_CONSOLE.HA.start_login(key, log_fn=S.log, fresh=fresh)
             elif plat == "konka":
-                msg = S.KONKA_CONSOLE.KA.start_login(key, log=S.log)
+                msg = S.KONKA_CONSOLE.KA.start_login(key, log=S.log, fresh=fresh)
             else:
                 return 400, {"ok": False, "message": "未知平台：%s" % plat}
             return 200, {"ok": True, "message": msg, "accounts": unified_accounts(S)}
+        if sub == "accounts/rename":
+            plat = _clean(body.get("platform"))
+            key = _clean(body.get("key") or body.get("account"))
+            remark = _clean(body.get("remark"))
+            if plat not in ("annto", "hengan", "konka") or not key:
+                return 400, {"ok": False, "message": "请提供有效的平台和账号标识"}
+            saved = S.LEDGER.set_account_remark(plat, key, remark)
+            return 200, {
+                "ok": True,
+                "remark": saved,
+                "accounts": unified_accounts(S),
+                "message": ("已将备注修改为「%s」" % saved) if saved else "已恢复默认名称",
+            }
+        if sub == "progress/cancel":
+            jid = _clean(body.get("jobId")) or None
+            sc = _clean(body.get("scope")) or None
+            ids = PROGRESS.cancel(job_id=jid, scope=sc)
+            return 200, {"ok": True, "cancelled": ids,
+                         "message": ("已发送中止指令（%d 个任务）" % len(ids)) if ids else "当前没有正在运行的任务"}
+        if sub == "clear-view":
+            # 仅清空当前页面展示的查询缓存，绝不触碰 SQLite 发送记录账本、历史、登录态和已导出 Excel
+            plats = body.get("platforms") or ["annto", "hengan", "konka"]
+            if isinstance(plats, str):
+                plats = [plats]
+            cleared = []
+            if "annto" in plats:
+                for pth in (S.STATE_PATH, S.CONSOLE_STATE_PATH):
+                    try:
+                        if pth and os.path.isfile(pth):
+                            os.remove(pth)
+                    except OSError:
+                        pass
+                try:
+                    S.export_cache_clear()
+                except Exception:
+                    pass
+                cleared.append("安得")
+            if "hengan" in plats and S.HENGAN_CONSOLE is not None:
+                try:
+                    if os.path.isfile(S.HENGAN_CONSOLE.STATE_PATH):
+                        os.remove(S.HENGAN_CONSOLE.STATE_PATH)
+                except OSError:
+                    pass
+                cleared.append("恒安")
+            if "konka" in plats and S.KONKA_CONSOLE is not None:
+                try:
+                    if os.path.isfile(S.KONKA_CONSOLE.STATE_PATH):
+                        os.remove(S.KONKA_CONSOLE.STATE_PATH)
+                except OSError:
+                    pass
+                cleared.append("康佳/新飞")
+            return 200, {
+                "ok": True,
+                "cleared": cleared,
+                "message": "已清空 %s 的当前展示数据（发送记录、Excel 与登录状态不受影响）" % ("、".join(cleared) or "当前"),
+            }
         if sub == "accounts/check":
             plat = _clean(body.get("platform"))
             key = _clean(body.get("key") or body.get("account"))
-            results = []
+            job_id = _clean(body.get("jobId")) or None
+            # 跨网站并行、同网站内部严格串行：既提速 4~5 倍，又保证每家网站同一时刻最多 1 个探测请求
+            planned = []
             if not plat or plat == "annto":
-                if key and plat == "annto":
-                    results.append(S.ANNTO.probe_account(key))
-                else:
-                    for a in S.ANNTO.enabled_accounts():
-                        results.append(S.ANNTO.probe_account(a["id"]))
+                an_ids = [key] if (key and plat == "annto") else [a["id"] for a in S.ANNTO.enabled_accounts()]
+                if an_ids:
+                    planned.append(("annto", an_ids))
             if (not plat or plat == "hengan") and S.HENGAN_CONSOLE is not None:
-                data = S.HENGAN_CONSOLE.HA.load_accounts()
-                for a in data.get("accounts") or []:
-                    if key and plat == "hengan" and a.get("key") != key:
-                        continue
-                    results.append(S.HENGAN_CONSOLE.HA.check_account(a))
-                S.HENGAN_CONSOLE.HA.save_accounts(data)
+                data_hg = S.HENGAN_CONSOLE.HA.load_accounts()
+                hg_keys = [a.get("key") for a in (data_hg.get("accounts") or [])
+                           if not (key and plat == "hengan" and a.get("key") != key)]
+                if hg_keys:
+                    planned.append(("hengan", hg_keys))
             if (not plat or plat == "konka") and S.KONKA_CONSOLE is not None:
-                for a in S.KONKA_CONSOLE.KA.ACCOUNTS:
-                    if key and plat == "konka" and a["key"] != key:
+                kk_keys = [a["key"] for a in S.KONKA_CONSOLE.KA.ACCOUNTS
+                           if not (key and plat == "konka" and a["key"] != key)]
+                if kk_keys:
+                    planned.append(("konka", kk_keys))
+
+            total_n = max(1, sum(len(ks) for _, ks in planned))
+            if job_id:
+                PROGRESS.start("accounts", "正在检测 %d 个账号登录状态（跨平台并行、同站串行）…" % total_n, job_id=job_id)
+
+            res_lock = threading.Lock()
+            results = []
+            done_cnt = [0]
+
+            def _emit_acc(label, ok_flag, msg_txt):
+                with res_lock:
+                    done_cnt[0] += 1
+                    cur = done_cnt[0]
+                if job_id:
+                    st_txt = "正常" if ok_flag else ("需登录：" + (msg_txt or "已失效"))
+                    PROGRESS.emit(
+                        job_id,
+                        "账号检测 %d/%d · %s：%s" % (cur, total_n, label, st_txt),
+                        pct=int(95.0 * cur / total_n),
+                        extra={"accounts": unified_accounts(S)},
+                    )
+
+            def _run_annto(ids):
+                for aid in ids:
+                    if PROGRESS.is_cancelled(job_id):
+                        break
+                    r = S.ANNTO.probe_account(aid)
+                    with res_lock:
+                        results.append(r)
+                    _emit_acc("安得 · %s" % (r.get("name") or aid), bool(r.get("ok")), r.get("message") or "")
+
+            def _run_hengan(keys):
+                data = S.HENGAN_CONSOLE.HA.load_accounts()
+                changed = False
+                for a in data.get("accounts") or []:
+                    if a.get("key") not in keys:
                         continue
-                    results.append(S.KONKA_CONSOLE.KA.check_account(a["key"]))
-            return 200, {"ok": True, "results": results, "accounts": unified_accounts(S)}
+                    if PROGRESS.is_cancelled(job_id):
+                        break
+                    r = S.HENGAN_CONSOLE.HA.check_account(a)
+                    changed = True
+                    S.HENGAN_CONSOLE.HA.save_accounts(data)
+                    with res_lock:
+                        results.append(r)
+                    _emit_acc("恒安 · %s" % (a.get("name") or a.get("key")), bool(r.get("ok")), r.get("msg") or "")
+                if changed:
+                    S.HENGAN_CONSOLE.HA.save_accounts(data)
+
+            def _run_konka(keys):
+                for kk in keys:
+                    if PROGRESS.is_cancelled(job_id):
+                        break
+                    r = S.KONKA_CONSOLE.KA.check_account(kk)
+                    with res_lock:
+                        results.append(r)
+                    nm = "康佳" if kk == "konka" else "新飞"
+                    _emit_acc("康佳/新飞 · %s" % nm, bool(r.get("ok")), r.get("message") or "")
+
+            runners = {"annto": _run_annto, "hengan": _run_hengan, "konka": _run_konka}
+            threads = []
+            for p_name, ks in planned:
+                t = threading.Thread(target=runners[p_name], args=(ks,), daemon=True)
+                t.start()
+                threads.append(t)
+            for t in threads:
+                t.join()
+
+            cancelled = PROGRESS.is_cancelled(job_id)
+            if job_id:
+                PROGRESS.finish(
+                    job_id,
+                    ok=not cancelled,
+                    cancelled=cancelled,
+                    message=("已中止账号检测" if cancelled else ("账号检测完成（%d/%d）" % (done_cnt[0], total_n))),
+                    extra={"accounts": unified_accounts(S)},
+                )
+            return 200, {"ok": not cancelled, "cancelled": cancelled, "results": results, "accounts": unified_accounts(S)}
         if sub == "ledger/restore":
             res = S.LEDGER.restore_from_backup(backup_name=_clean(body.get("backup")) or None,
                                                mirrors=S._ledger_mirrors())

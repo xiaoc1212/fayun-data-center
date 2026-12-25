@@ -43,6 +43,7 @@ ITEMS_CACHE_PATH = os.path.join(HENGAN_DIR, "item_wh.json")
 
 import hengan_accounts as HA  # noqa: E402
 from ledger_db import LedgerCorruptError  # noqa: E402
+from progress_bus import PROGRESS, JobCancelledError  # noqa: E402
 
 LEDGER = None
 
@@ -489,7 +490,7 @@ def order_time(o):
             or clean(o.get("inPlaceTime")) or clean(o.get("assignTime")) or clean(o.get("createTime")))
 
 
-def pull_orders(start_date, end_date, base_keys=None):
+def pull_orders(start_date, end_date, base_keys=None, job_id=None):
     """拉取建单时间在 [start_date-7天, end_date] 的派车单。返回 (orders, errors)。
     h1.17：base_keys 为所选基地 key 列表（None = 全部三基地）；操作台「查询」只拉所选基地。"""
     data = HA.load_accounts()
@@ -509,19 +510,34 @@ def pull_orders(start_date, end_date, base_keys=None):
     qs = (sd - datetime.timedelta(days=LOOKBACK_DAYS)).strftime("%Y-%m-%d 00:00:00")
     qe = ed.strftime("%Y-%m-%d 23:59:59")
     orders, errors, ok_bases = [], [], 0
+    total_bases = max(1, len(accs))
     for a_idx, acc in enumerate(accs):
+        PROGRESS.check_cancelled(job_id)
+        bname = acc.get("name") or acc.get("key")
+        base_pct = 10 + int(50.0 * a_idx / total_bases)
         if not acc.get("token"):
-            errors.append("%s：尚未登录" % (acc.get("name") or acc.get("key")))
+            errors.append("%s：尚未登录" % bname)
+            PROGRESS.emit(job_id, "恒安 · %s 尚未登录，已跳过" % bname, pct=base_pct)
             continue
+        if ("tenant" in acc or "subTenant" in acc) and (
+            str(acc.get("tenant") or "").strip() in ("", "0000", "MDAwMA==")
+            and str(acc.get("subTenant") or "").strip() in ("", "0000", "MDAwMA==")
+        ):
+            errors.append("%s：未选定基地租户（0000），请在「设置 → 账号」点重新登录并在窗口左上角选择对应基地" % bname)
+            PROGRESS.emit(job_id, "恒安 · %s 未选定基地租户（0000），已跳过" % bname, pct=base_pct)
+            continue
+        PROGRESS.emit(job_id, "恒安 · 正在查询 %s（%d/%d）…" % (bname, a_idx + 1, total_bases), pct=base_pct)
         got = 0
         try:
             for page in range(1, MAX_PAGES + 1):
+                PROGRESS.check_cancelled(job_id)
                 st, j = HA.query_dispatch_page(acc, size=PAGE_SIZE, current=page, start=qs, end=qe)
                 code = j.get("code")
                 if code != 0:
                     msg = str(j.get("msg") or ("HTTP %s" % st))
                     if page == 1:
                         errors.append("%s：%s（登录可能已过期，需重新 login）" % (acc.get("name"), msg))
+                        PROGRESS.emit(job_id, "恒安 · %s 查询失败：%s" % (bname, msg))
                     break
                 recs = ((j.get("data") or {}).get("records")) or []
                 for raw in recs:
@@ -537,20 +553,33 @@ def pull_orders(start_date, end_date, base_keys=None):
                     orders.append(o)
                     got += 1
                 total = (j.get("data") or {}).get("total")
+                PROGRESS.emit(job_id, "恒安 · %s 第 %d 页已拉 %d 单" % (bname, page, got),
+                              pct=min(62, base_pct + int(40.0 / total_bases)))
                 if len(recs) < PAGE_SIZE or (total is not None and got >= int(total or 0)):
                     break
-                time.sleep(random.uniform(*PAGE_INTERVAL_RANGE))   # 还有下一页：随机等 1~2 秒
+                if job_id:
+                    PROGRESS.sleep(job_id, random.uniform(*PAGE_INTERVAL_RANGE))   # 还有下一页：随机等 1~2 秒
+                else:
+                    time.sleep(random.uniform(*PAGE_INTERVAL_RANGE))
             else:
                 pass
             if got:
                 ok_bases += 1
+                PROGRESS.emit(job_id, "恒安 · %s 查询完成（%d 单）" % (bname, got))
             elif not any(e.startswith(acc.get("name") or "") for e in errors):
                 # 接口正常但没有数据：也算连通的基地
                 ok_bases += 1
+                PROGRESS.emit(job_id, "恒安 · %s 暂无派车单" % bname)
+        except JobCancelledError:
+            raise
         except Exception as exc:
             errors.append("%s：请求失败 %s" % (acc.get("name"), exc))
+            PROGRESS.emit(job_id, "恒安 · %s 请求异常：%s" % (bname, exc))
         if a_idx < len(accs) - 1:
-            time.sleep(random.uniform(*BASE_INTERVAL_RANGE))   # 下一个基地前随机等 0.5~1 秒
+            if job_id:
+                PROGRESS.sleep(job_id, random.uniform(*BASE_INTERVAL_RANGE))   # 下一个基地前随机等 0.5~1 秒
+            else:
+                time.sleep(random.uniform(*BASE_INTERVAL_RANGE))
     if ok_bases == 0:
         raise HenganError("所查基地数据拉取全部失败：" + "；".join(errors or ["未知错误"]))
     return orders, errors
@@ -1205,7 +1234,7 @@ def _rollup_whs(orders):
     return lst, names
 
 
-def enrich_warehouses(summary_rows, fetch=None):
+def enrich_warehouses(summary_rows, fetch=None, job_id=None):
     """为可发口径（已发车或有司机）的趟补「装货仓」列表（_whs / _whNames）。
 
     数据来自恒安派车单明细 dispatchItemList（每张派车单一次只读请求，间隔 0.5~1 秒随机）：
@@ -1220,40 +1249,60 @@ def enrich_warehouses(summary_rows, fetch=None):
         accs = {a.get("key"): a for a in (HA.load_accounts().get("accounts") or [])}
     except Exception:
         accs = {}
+    need_total = 0
     for r in summary_rows or []:
         if not _is_report_row(r):
             continue
         for o in r.get("_orders") or []:
             cp = clean(o.get("no"))
-            if not cp:
+            if cp and not o.get("whs") and not cache.get(cp) and o.get("id") and accs.get(o.get("accKey")):
+                need_total += 1
+    if need_total:
+        PROGRESS.emit(job_id, "恒安 · 需补全 %d 单装货仓明细…" % need_total, pct=70)
+    done_n = 0
+    try:
+        for r in summary_rows or []:
+            if not _is_report_row(r):
                 continue
-            if not o.get("whs"):
-                hit = cache.get(cp)
-                if hit:
-                    o["whs"] = list(hit.get("whs") or [])
-                elif o.get("id") and accs.get(o.get("accKey")):
-                    try:
-                        whs = fetch(accs[o.get("accKey")], o.get("id"))
-                    except Exception as exc:
-                        log("hengan dispatchItemList failed %s: %s" % (cp, exc))
-                        whs = []
-                    if fetch is _fetch_cp_warehouses:
-                        time.sleep(random.uniform(*BASE_INTERVAL_RANGE))   # 明细请求间隔 0.5~1 秒随机
-                    o["whs"] = list(whs or [])
-                    if whs:
-                        cache[cp] = {"id": o.get("id"), "whs": list(whs), "at": now_str()}
-                        dirty = True
-                else:
-                    o["whs"] = []
-        wl, names = _rollup_whs(r.get("_orders") or [])
-        if wl:
-            r["_whs"] = wl
-            r["_whNames"] = names
-        else:
-            r.pop("_whs", None)
-            r.pop("_whNames", None)
-    if dirty:
-        _items_cache_save(cache)
+            for o in r.get("_orders") or []:
+                cp = clean(o.get("no"))
+                if not cp:
+                    continue
+                if not o.get("whs"):
+                    hit = cache.get(cp)
+                    if hit:
+                        o["whs"] = list(hit.get("whs") or [])
+                    elif o.get("id") and accs.get(o.get("accKey")):
+                        PROGRESS.check_cancelled(job_id)
+                        done_n += 1
+                        PROGRESS.emit(job_id, "恒安 · 补全装货仓 %d/%d：%s" % (done_n, need_total, cp),
+                                      pct=70 + int(22.0 * done_n / max(1, need_total)))
+                        try:
+                            whs = fetch(accs[o.get("accKey")], o.get("id"))
+                        except Exception as exc:
+                            log("hengan dispatchItemList failed %s: %s" % (cp, exc))
+                            whs = []
+                        if fetch is _fetch_cp_warehouses:
+                            if job_id:
+                                PROGRESS.sleep(job_id, random.uniform(*BASE_INTERVAL_RANGE))   # 明细请求间隔 0.5~1 秒随机
+                            else:
+                                time.sleep(random.uniform(*BASE_INTERVAL_RANGE))
+                        o["whs"] = list(whs or [])
+                        if whs:
+                            cache[cp] = {"id": o.get("id"), "whs": list(whs), "at": now_str()}
+                            dirty = True
+                    else:
+                        o["whs"] = []
+            wl, names = _rollup_whs(r.get("_orders") or [])
+            if wl:
+                r["_whs"] = wl
+                r["_whNames"] = names
+            else:
+                r.pop("_whs", None)
+                r.pop("_whNames", None)
+    finally:
+        if dirty:
+            _items_cache_save(cache)
     return cache
 
 
@@ -1584,19 +1633,25 @@ def push_save_after_send(state, res):
 
 
 # ---------------- 查询 / 发送 ----------------
-def run_query(start_date, end_date, trigger="console", base_keys=None):
+def run_query(start_date, end_date, trigger="console", base_keys=None, job_id=None):
     if not OP_LOCK.acquire(blocking=False):
         raise BusyError("恒安数据正在查询或发送中，请稍等几秒再试")
+    if job_id:
+        PROGRESS.start("hengan", "正在联网查询恒安（%s ~ %s）" % (start_date, end_date), job_id=job_id)
     try:
-        orders, errors = pull_orders(start_date, end_date, base_keys=base_keys)
+        orders, errors = pull_orders(start_date, end_date, base_keys=base_keys, job_id=job_id)
+        PROGRESS.check_cancelled(job_id)
         # 物流状态 / 实际装货量已在 pull_orders 里随同一条网页记录带入（o["track"]），无额外请求
         matched = sum(1 for o in orders if o.get("track"))
         track_errors = []
+        PROGRESS.emit(job_id, "恒安 · 正在按车/客户合并 %d 张派车单…" % len(orders), pct=66)
         trips = cluster_trips(orders)
         summary_rows, detail_rows = build_rows(trips, start_date, end_date)
         # h1.9：可发口径的趟补「装货仓」（派车单明细 dispatchItemList，按 CP 缓存，失败不阻塞查询）
         try:
-            enrich_warehouses(summary_rows)
+            enrich_warehouses(summary_rows, job_id=job_id)
+        except JobCancelledError:
+            raise
         except Exception as exc:
             log("enrich warehouses failed: %s" % exc)
         customer_rows = build_customer_rows(summary_rows)
@@ -1717,9 +1772,9 @@ def deliver(state, keys=None, trigger="console", custom_messages=None):
         OP_LOCK.release()
 
 
-def deliver_personal(rows, target, trigger="console"):
+def deliver_personal(rows, target, trigger="console", custom_messages=None):
     """v3.54 把选定趟次发送到个人企业微信会话（机器人单聊）。
-    与群发相互独立：不记录已发送、不保存 Excel、不改动状态。"""
+    与群发相互独立：不记录已发送、不保存 Excel、不改动状态。支持传入人工微调后的文案。"""
     send_personal = _CALLBACKS.get("send_personal")
     rows = list(rows or [])
     total = len(rows)
@@ -1728,7 +1783,13 @@ def deliver_personal(rows, target, trigger="console"):
                 "target": target, "targetLabel": target, "message": "个人发送通道未就绪（服务未注册个人发送回调）"}
     sent, failed, label = 0, "", ""
     for r in rows:
-        md = build_trip_message(r)
+        md = None
+        if custom_messages and isinstance(custom_messages, dict):
+            edited = custom_messages.get(r.get("_key"))
+            if isinstance(edited, str) and edited.strip():
+                md = edited.strip()
+        if not md:
+            md = build_trip_message(r)
         try:
             lb = send_personal(md, target)
             if lb:
@@ -1885,14 +1946,29 @@ def handle_post(sub, body):
                 start, end = end, start
             # h1.17：按上方所选基地查询；bases 为空 / 未传 / 含全部基地 → 查全部三基地
             base_keys = normalize_base_keys(body.get("bases"))
+            job_id = str(body.get("jobId") or "").strip() or None
             if not body.get("force"):
                 cached = cached_state_for(start, end, base_keys=base_keys)
                 if cached:
                     ensure_derived(cached)
                     annotate(cached)
                     cached["config"] = public_config()
+                    if job_id:
+                        PROGRESS.start("hengan", "查询恒安（命中缓存）", job_id=job_id)
+                        PROGRESS.finish(job_id, ok=True, message="恒安命中最近缓存，共 %d 辆" % len(cached.get("summaryRows") or []))
                     return 200, cached
-            state = run_query(start, end, trigger="console", base_keys=base_keys)
+            try:
+                state = run_query(start, end, trigger="console", base_keys=base_keys, job_id=job_id)
+            except JobCancelledError as exc:
+                if job_id:
+                    PROGRESS.finish(job_id, ok=False, cancelled=True, message=str(exc))
+                return 200, {"ok": False, "cancelled": True, "message": str(exc)}
+            except Exception as exc:
+                if job_id:
+                    PROGRESS.finish(job_id, ok=False, message=str(exc))
+                raise
+            if job_id:
+                PROGRESS.finish(job_id, ok=True, message="恒安查询完成：共 %d 辆" % len(state.get("summaryRows") or []))
             state["config"] = public_config()
             return 200, state
         if sub == "preview":
