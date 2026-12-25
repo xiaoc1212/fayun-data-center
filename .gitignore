@@ -20,4 +20,5 @@ cookies*.json
 config.json
 config.json.tmp
 pylibs/
+.venv/
 导出/
