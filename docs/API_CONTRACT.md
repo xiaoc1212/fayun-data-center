@@ -11,13 +11,15 @@
 
 ---
 
-## 一、十屏工作台聚合接口（`/api/v2/*`，由 `workbench_api.py` 提供）
+## 一、工作台聚合接口（`/api/v2/*`，由 `workbench_api.py` 提供）
 
 | 方法与路径 | 用途 | 核心入参 / 出参说明 |
 | :--- | :--- | :--- |
-| `GET /api/v2/overview` | 待处理总览、需核对、账本状态、7 账号健康汇总、后台更新提醒 | 返回 `{ok, testMode, version, ledger, accounts[7], accountSummary, wecom, counts{ready,review,waiting,sent}, items[], platformMeta, uncertainAttempts[]}`。每条 `item` 自带 `bucket`、`statusTag`、`canSend`、`defaultChecked`、`isResend`、`isHeld`、`isRepost`、`isUncertain`、`targetGroup`、`messageText`、`explain[{title,detail}]` |
-| `POST /api/v2/send-preview` | **发送前核对（必经步骤）** | 入参：`{items: [{platform:"annto"\|"hengan", key}], customMessages: {"annto::<key>": "手改文案"}}`。自动剔除 `konka`；按目标企微群分组返回 `{groups[{groupName, chatId, routeWarn, cards[]}], summary{totalMessages, groupCount, resendCount, heldCount, uncertainCount, skippedKonka}}` |
-| `POST /api/v2/send-confirm` | 执行核对后的发送（群发或单聊发个人） | 入参：`{items: [{platform, keys[], primaryKey, text}], personal: bool, personalTarget: string}`。发送成功自动落盘本轮 Excel 与 SQLite 账本；超时自动标 `uncertain` |
+| `GET /api/v2/overview` | 车辆及群发记录总览、需核对、账本状态、7 账号健康汇总、后台更新提醒 | 返回 `{ok, testMode, version, ledger, accounts[7], accountSummary, wecom, counts{ready,review,waiting,sent}, items[], platformMeta, uncertainAttempts[]}`。每条 `item` 自带 `bucket`、`statusTag`、`canSend`、`defaultChecked`、`isResend`、`isHeld`、`isRepost`、`isUncertain`、`targetGroup`、`messageText`、`explain[{title,detail}]` |
+| `GET /api/v2/annto-state` | 读取安得手动查询快照 | 优先使用手动查询，缺失时回退到最近结果，排除仅供自动归档的车辆 |
+| `POST /api/v2/export-selected` | 仅导出选定整车 | 传 `{platform, keys, revision}`，返回 `{ok, path, fileName, count}`。前端在未勾选时传全部本地筛选结果的键。拒绝空集合、版本失效、找不到的车次及查询失败的旧数据。 |
+| `POST /api/v2/send-preview` | **发送前核对（必经步骤）** | 入参：`{revision, items: [{platform:"annto"\|"hengan", key}], customMessages: {"annto::<key>": "手改文案"}}`。工作台单平台核对，拒绝失效快照和缺失车辆，康佳／新飞不支持发送；按目标企微群分组返回 `{groups[{groupName, chatId, routeWarn, cards[]}], summary{totalMessages, groupCount, resendCount, heldCount, uncertainCount, skippedKonka}}` | 安得卡片的 `heldKeys` 列出合并后仍被扣留的车次键。
+| `POST /api/v2/send-confirm` | 执行核对后的发送（群发或单聊发个人） | 入参：`{revision, ack, items: [{platform, keys[], primaryKey, text, chatId, isResend, earlyKeys[]}], personal: bool, personalTarget: string}`。测试模式返回 `403`。复核查询版本、车辆分组、扣留和结果不明状态，群发校验目标群及重发确认。安得人工提前发送须逐车选择并回传与当前 `heldKeys` 一致的 `earlyKeys` 和 `ack: true`。恒安不接受提前发送，结果不明的车仍禁止发送。发送归档沿用平台原规则，超时标 `uncertain`。 |
 | `GET /api/v2/accounts` | 获取 7 账号统一状态（不含任何令牌/密码） | 返回 `{ok, accounts[7]}`：含 `name`（自定义备注优先）、`defaultName`、`remark`、`loginUser`（实际登录用户名/主体）、`loginAccount`、`duplicateOf`（同平台串登告警）、`detail` |
 | `POST /api/v2/accounts/login` | 弹出对应账号独立 Edge 登录窗 | 入参：`{platform: "annto"\|"hengan"\|"konka", key, fresh?: bool}`。`fresh: true` 先清当前槽位浏览器缓存再开窗；若登录用户名与同平台其他槽位重复会自动拦截并保留窗口。前端轮询 `GET /api/v2/accounts` 读取 `loginState` / `loginMessage` |
 | `POST /api/v2/accounts/rename` | 修改账号自定义备注名（如某某基地） | 入参：`{platform, key, remark}`（留空恢复默认名），持久化到 SQLite 账本，不影响底层账号 key 与路由 |
@@ -44,12 +46,17 @@
 
 ---
 
-## 二、分平台明细查询与配置接口（保留完全兼容）
+## 二、分平台明细查询与配置接口
+
+- 前端使用快照的 `revision` 做版本校验。旧快照回退到 `exportedAt` 或 `queriedAt`。该版本号用于识别查询内容更新，不能证明预览已经完成。
+- 三个平台按所选来源请求。同一起止日期内（安得还要求 `paramExtra` 和 `includePending` 相同），只替换成功来源的行，成功返回空列表也会替换。失败来源保留旧行并标记 `_stale`，未查来源保留原更新时间。跨日期不混合，换日期后全部失败则保留上次快照。
+- 查询后的 `GET /api/v2/annto-state`、`GET /api/hengan/state` 与 `GET /api/konka/state` 返回合并结果，含 `scopeResults`（各来源的 key、ok、updatedAt）、`coverageComplete`（全部来源是否成功覆盖）、`refreshedCount`（本次更新车次数）。安得和恒安查询直接返回合并快照。康佳／新飞查询响应只含本次请求结果，需重新读取 state。
 
 - **安得**：
   - `GET /api/state`（返回最新安得明细，含每行的 `_accountId` / `_accountName`、`_ocrPlate`、`_held`、`_repost`、`_sendUncertain`、`dataComplete`、`accountErrors`）
   - `GET /api/meta`（已积累的服务平台列表）
-  - `POST /api/export`（查询安得：`{start, end, includePending, sendToWecom: false, dispatchStatus[], siteCodes[], vehicleCards}`）
+  - `POST /api/export` 查询安得，工作台传 `{start, end, accounts, includePending, sendToWecom: false, dispatchStatus[], siteCodes[], vehicleCards}`。账号列表用 `["main"]`、`["zhilian"]` 或 `[]`（全部启用账号）。省略 accounts 保留旧版路径。工作台默认 `dispatchStatus: ["40"]`，取消全部状态限制后省略该字段。分账号查询也限制 CP 明细、齐套回查和司机历史。
+  - `GET /api/v2/annto-state` 返回 `supportsAccountQuery: true` 表示后端支持分账号查询。页面拿到的快照不含仅入 Excel 的行。单账号查询成功可以预览该账号车辆，覆盖不全时禁止切换初始化。原车次含多账号单据或跨账号出现重复 CP 时，需全账号重新查询。
   - `GET /api/config` / `POST /api/config`（企微 BotID/Secret/Webhook、分群路由支持 `annto/hengan/konka`、定时推送、导出目录、`excludeSites`/`excelOnlySites`）
   - `POST /api/command`（企微口令模拟测试：`{text}`）
 - **恒安**：

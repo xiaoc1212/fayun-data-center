@@ -16,6 +16,7 @@ import threading
 
 import runtime_env
 import konka_accounts as KA
+from query_scope import merge_scopes
 
 BASE_DIR = runtime_env.BASE_DIR
 STATE_PATH = os.path.join(runtime_env.CACHE_DIR, "konka", "state.json")
@@ -172,15 +173,25 @@ def run_query(start, end, keys, job_id=None):
         rows.sort(key=lambda r: (r["发车时间"] or r["装车时间"] or r["建单时间"], r["_key"]), reverse=True)
         state = {"ok": True, "empty": False, "start": start, "end": end, "queriedAt": KA.now_str(),
                  "results": results, "complete": all(r["ok"] for r in results), "rows": rows}
-        os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
-        tmp = STATE_PATH + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(state, f, ensure_ascii=False)
-        os.replace(tmp, STATE_PATH)
+        KA.PROGRESS.check_cancelled(job_id)
+        old = read_state()
+        if any(r["ok"] for r in results) or (old.get("start"), old.get("end")) == (start, end):
+            merged, _ = merge_scopes(old, state, results, "rows", "_account", "queriedAt",
+                                     [s["key"] for s in KA.ACCOUNTS])
+            merged["rows"].sort(key=lambda r: (r["发车时间"] or r["装车时间"] or r["建单时间"], r["_key"]), reverse=True)
+            merged["results"] = merged["scopeResults"]
+            merged["complete"] = merged["coverageComplete"]
+            os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
+            tmp = STATE_PATH + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(merged, f, ensure_ascii=False)
+            KA.PROGRESS.check_cancelled(job_id)
+            os.replace(tmp, STATE_PATH)
         summary = "；".join("%s %s" % (r["name"], r["count"] if r["ok"] else r["message"]) for r in results)
         _LOG[0]("konka query %s~%s %s" % (start, end, summary))
         if job_id:
-            KA.PROGRESS.finish(job_id, ok=True, message="康佳/新飞查询完成：%s" % summary)
+            KA.PROGRESS.finish(job_id, ok=state["complete"], message="康佳/新飞查询结果：%s" % summary)
+        # 本次响应只报实际取得的数据，GET state 读同日期合并视图。
         return state
     except KA.JobCancelledError as exc:
         if job_id:
@@ -221,9 +232,9 @@ def handle_post(sub, body):
             days = (datetime.datetime.strptime(end, "%Y-%m-%d") - datetime.datetime.strptime(start, "%Y-%m-%d")).days
             if not 0 <= days <= MAX_RANGE_DAYS:
                 return 400, {"ok": False, "message": "日期范围要在 %d 天以内，开始不能晚于结束" % MAX_RANGE_DAYS}
-            keys = [k for k in (body.get("accounts") or known) if k in known]
-            if not keys:
-                return 400, {"ok": False, "message": "请至少选择一个账号"}
+            keys = body.get("accounts") or known
+            if not isinstance(keys, list) or not all(k in known for k in keys):
+                return 400, {"ok": False, "message": "所选账号无效"}
             job_id = str(body.get("jobId") or "").strip() or None
             return 200, dict(run_query(start, end, keys, job_id=job_id), accounts=KA.public_accounts())
         return 404, {"ok": False, "message": "Not Found"}

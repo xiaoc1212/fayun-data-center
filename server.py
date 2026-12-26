@@ -53,6 +53,7 @@ from annto_client import (AnntoClient, AnntoError, refresh_cookies_via_ego, find
 from wecom_bot import (WeComService, WeComError, WeComTimeoutError,
                        webhook_send_markdown, webhook_send_file, webhook_key)
 from ledger_db import LedgerDB, LedgerCorruptError
+from query_scope import annto_request, annto_selection, merge_annto
 
 try:  # Excel 导出（需要 openpyxl，见 requirements.txt）
     from openpyxl import Workbook
@@ -1546,7 +1547,9 @@ def apply_deferred_marks(deferred):
 def refresh_default_keys(state):
     summary = (state or {}).get("summaryRows") or []
     state["defaultKeys"] = [r["_key"] for r in summary
-                            if not r.get("_sent") and not r.get("_autoSendBlocked") and not r.get("_held")]
+                            if not state.get("ledgerCorrupt") and not r.get("_sendUncertain")
+                            and not r.get("_stale") and not r.get("_sent") and not r.get("_autoSendBlocked")
+                            and not r.get("_held")]
     state["heldCount"] = sum(1 for r in summary if r.get("_held") and not r.get("_sent"))
     state["sentCount"] = sum(1 for r in summary if r.get("_sent"))
     state["unsentCount"] = len(summary) - state["sentCount"]
@@ -2186,6 +2189,16 @@ def _plate_history_fresh(data, now_ts=None):
 def plate_history(force=False):
     """过去 30 天各平台/司机/车牌匹配次数（内存 + .cache/plate_history_30d.json 缓存，30 分钟刷新）。"""
     global _PLATE_HISTORY_MEM
+    scope = annto_request.get()
+    if scope and scope["keys"]:
+        # 单账号的司机记录不能污染全账号定时任务的缓存。
+        if force or scope["history"] is None:
+            try:
+                scope["history"] = _build_plate_history()
+            except AnntoError as exc:
+                log("single account plate history unavailable: %s" % exc)
+                scope["history"] = {}  # 仍可用本批车牌，不能借用另一账号的记录
+        return scope["history"]
     with _PLATE_HISTORY_LOCK:
         mem = _PLATE_HISTORY_MEM or {}
         if not force and mem.get("data") and (time.time() - float(mem.get("at") or 0)) < PLATE_HISTORY_TTL_SECONDS:
@@ -2333,7 +2346,8 @@ def _pick_real_plate(state, pool_rows):
             return clean(fix["plate"])
     cands = _plate_candidates(state, pool_rows)
     if site and drv:
-        top = _pick_driver_history_plate(site, drv, prefer_plates=list(cands.keys()), cands=cands)
+        top = (rows[0]["_historyPlate"] if "_historyPlate" in rows[0] else
+               _pick_driver_history_plate(site, drv, prefer_plates=list(cands.keys()), cands=cands))
         if top:
             return top
     if not cands:
@@ -3079,8 +3093,19 @@ def normalize_export_request(body):
     if cvf in ("Y", "N"):
         extra["carrierVisibleFlag"] = cvf
         echo.append("是否下发：" + ("是" if cvf == "Y" else "否"))
+    account_keys = body.get("accounts")
+    if "accounts" in body:
+        if not isinstance(account_keys, list) or not all(isinstance(k, str) and k for k in account_keys):
+            raise ValueError("安得账号格式错误")
+        known = {a["id"] for a in ANNTO.enabled_accounts()}
+        if not known or not set(account_keys).issubset(known):
+            raise ValueError("所选安得账号不存在或已停用")
+        if send_to_wecom:
+            raise ValueError("请先查询并核对后再发送")
+        account_keys = [] if set(account_keys) == known else list(dict.fromkeys(account_keys))
 
     return {
+        "account_keys": account_keys,
         "start": q_start[:10],
         "end": q_end[:10],
         "query_range": (q_start, q_end),
@@ -3152,8 +3177,40 @@ def query_annto_range(q_start, q_end, extra_param=None, chunk_days=55, job_id=No
     return merged
 
 
+def _console_snapshot():
+    for path in (CONSOLE_STATE_PATH, STATE_PATH):
+        try:
+            with open(path, encoding="utf-8") as f:
+                return json.load(f) or {}
+        except FileNotFoundError:
+            continue
+    return {}
+
+
+def _snapshot_driver_plates(state):
+    # 页面打开详情或发送预览只读本次查询的司机历史，避免意外触发跨账号联网。
+    rules = [r for r in state["summaryRows"] if site_driver_plate_rule(r) and clean(r.get("司机名字"))]
+    for _, rows in _driver_rule_clusters(rules):
+        plate = "" if any(r.get("_ocrPlate") for r in rows) else _pick_real_plate(state, rows)
+        for row in rows:
+            row["_historyPlate"] = plate
+
+
 def run_export_data(start, end, include_pending=True, trigger="console", param_extra=None,
-                    filter_echo=None, query_range=None, tag_suffix="", save_local=True, job_id=None):
+                    filter_echo=None, query_range=None, tag_suffix="", save_local=True, job_id=None,
+                    account_keys=None):
+    if account_keys is None:
+        return _run_export_data(start, end, include_pending, trigger, param_extra, filter_echo,
+                                query_range, tag_suffix, save_local, job_id)
+    if trigger != "console" or save_local:
+        raise ValueError("分账号查询仅适用于操作台手动查数")
+    with annto_selection(account_keys):
+        return _run_export_data(start, end, include_pending, trigger, param_extra, filter_echo,
+                                query_range, tag_suffix, save_local, job_id)
+
+
+def _run_export_data(start, end, include_pending, trigger, param_extra, filter_echo, query_range,
+                     tag_suffix, save_local, job_id):
     """直连接口查询 → 整理按车数据 → 生成供企业微信发送的 CSV/ZIP → 更新最近状态。返回 state dict。
 
     save_local=False 时不在这里保存本地 Excel：推送流程在发送完成后调用 push_save_after_send，
@@ -3175,10 +3232,32 @@ def run_export_data(start, end, include_pending=True, trigger="console", param_e
         q_end = _ed.strftime("%Y-%m-%d") + " 23:59:59"
         if job_id:
             PROGRESS.emit(job_id, "安得 · 拉取发车单区间 %s ~ %s（含前推 %d 天防漏跨日单）" % (q_start[:10], q_end[:10], CONFIRM_LOOKBACK_DAYS), pct=6)
-        raw_rows = query_annto_range(q_start, q_end, extra_param=param_extra, job_id=job_id)
+        scope = annto_request.get()
+        prior = _console_snapshot() if scope is not None else {}
+        try:
+            raw_rows = query_annto_range(q_start, q_end, extra_param=param_extra, job_id=job_id)
+        except AnntoError as exc:
+            if scope is not None and (prior.get("start"), prior.get("end")) == (start, end):
+                PROGRESS.check_cancelled(job_id)
+                # 全查遇主账号失败时会中止，未完成的整个查询范围不能标为已刷新。
+                failures = [dict(id=a["id"], name=a["name"], ok=False, message=str(exc), count=0)
+                            for a in ANNTO.enabled_accounts() if not scope["keys"] or a["id"] in scope["keys"]]
+                failed = dict(prior, summaryRows=[], detailRows=[], accountResults=failures,
+                              excelOnlySummaryRows=[], excelOnlyDetailRows=[], trigger="console",
+                              dataComplete=bool(scope["keys"]))
+                state = merge_annto(prior, failed, [a["id"] for a in ANNTO.enabled_accounts()])
+                refresh_default_keys(state)
+                persist_state(state)
+            raise
         PROGRESS.check_cancelled(job_id)
         acc_errors = list(ANNTO.last_errors()) if hasattr(ANNTO, "last_errors") else []
         acc_results = list(ANNTO.last_results()) if hasattr(ANNTO, "last_results") else []
+        if scope and scope.get("results"):
+            acc_results = list(scope["results"].values())
+            acc_errors = [r["name"] + "：" + r["message"] for r in acc_results if not r["ok"]]
+            failed = {r["id"] for r in acc_results if not r["ok"]}
+            raw_rows = [r for r in raw_rows if r.get("_accountId") not in failed]
+            del scope["results"]
         data_complete = not bool(acc_errors)
         raw_rows, excluded_n = apply_site_exclusions(raw_rows)
         # v3.23：只入 Excel 的平台（如佛山基干中心）单独整理，不进操作台表格、不参与发送
@@ -3250,6 +3329,7 @@ def run_export_data(start, end, include_pending=True, trigger="console", param_e
         state = {
             "ok": True,
             "empty": False,
+            "revision": uuid.uuid4().hex,
             "exportedAt": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             "fetchedAt": state_now(),
             "start": start,
@@ -3284,10 +3364,22 @@ def run_export_data(start, end, include_pending=True, trigger="console", param_e
         if job_id:
             PROGRESS.emit(job_id, "安得 · 正在核对未齐套扣留单据…", pct=88)
         try:
-            annotate_hold_rows(state)
+            if scope is not None:
+                held = {r["_key"]: r for r in prior.get("summaryRows", []) if r.get("_held") and r.get("_key")}
+                for r in state["summaryRows"]:
+                    prev = held.get(r["_key"])
+                    if prev and prev.get("_accountId") == r.get("_accountId"):
+                        for k in ("_held", "_heldReason", "_heldPending", "_heldCar"):
+                            r[k] = prev.get(k)
+            annotate_hold_rows(state, keep_prev_on_unverified=scope is not None)
         except Exception as exc:
             log("annotate hold rows failed: %s" % exc)
 
+        if scope is not None:
+            _snapshot_driver_plates(state)
+            state = merge_annto(prior, state, [a["id"] for a in ANNTO.enabled_accounts()])
+            refresh_default_keys(state)
+            PROGRESS.check_cancelled(job_id)
         # 表格与速览文本保存到本地（只写新增未保存过的数据，避免重复；不发到群）
         if save_local:
             try:
@@ -5554,7 +5646,7 @@ class Handler(BaseHTTPRequestHandler):
         # 手动查询（不发群）同一条件 60 秒内直接复用缓存；要发群/发送的流程必须重新查询
         cache_key = (req["start"], req["end"], bool(req["include_pending"]),
                      json.dumps(req["param_extra"] or {}, sort_keys=True, ensure_ascii=False, default=str))
-        if not send_to_wecom and not body.get("force"):
+        if req["account_keys"] is None and not send_to_wecom and not body.get("force"):
             cached = export_cache_get(cache_key)
             if cached is not None:
                 if job_id:
@@ -5566,7 +5658,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             state = run_export_data(req["start"], req["end"], req["include_pending"], trigger="console",
                                     param_extra=req["param_extra"], filter_echo=req["echo"],
-                                    tag_suffix=tag_suffix, save_local=False, job_id=job_id)
+                                    tag_suffix=tag_suffix, save_local=False, job_id=job_id,
+                                    account_keys=req["account_keys"])
         except JobCancelledError as exc:
             self._send_json({"ok": False, "cancelled": True, "message": str(exc)}, 200)
             return
@@ -5610,8 +5703,11 @@ class Handler(BaseHTTPRequestHandler):
             payload["wecom"] = w
             if raw_keys is not None:
                 payload["selectedKeys"] = w.get("selectedKeys") or []
-        else:
+        elif req["account_keys"] is None:
             export_cache_put(cache_key, state)
+        else:
+            payload.pop("excelOnlySummaryRows", None)
+            payload.pop("excelOnlyDetailRows", None)
         self._send_json(payload, 200)
 
     # ----- 把当前展示结果中人工勾选的车辆发送到企业微信群（可重发） -----

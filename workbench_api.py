@@ -15,6 +15,7 @@ import runtime_env
 from ledger_db import LedgerCorruptError
 from progress_bus import PROGRESS, JobCancelledError
 import ledger_migration
+import manual_export
 
 
 def _clean(v):
@@ -39,8 +40,7 @@ def _load_annto_state(S, prefer_console=True):
         st = _safe_read_json(S.STATE_PATH)
     if not st or st.get("empty"):
         return {"empty": True, "summaryRows": [], "detailRows": []}
-    for k in ("excelOnlySummaryRows", "excelOnlyDetailRows"):
-        st.pop(k, None)
+    # 正式归档仍需保留仅入 Excel 的单据。对外返回时再由 annto-state 过滤。
     S.annotate_rows(st)
     return st
 
@@ -448,12 +448,12 @@ def build_overview(S):
             bucket, tag = "review", "账本异常·禁止发送"
         elif is_uncertain:
             bucket, tag = "review", "发送超时·结果不明"
+        elif r.get("_stale") or (is_held and not is_sent):
+            bucket, tag = "waiting", "账号查询失败" if r.get("_stale") else "待齐套"
         elif is_repost:
             bucket, tag = "review", "车牌改动·待补发"
         elif is_sent:
             bucket, tag = "sent", "已发送"
-        elif is_held:
-            bucket, tag = "waiting", "未齐套·扣留"
         elif has_fallback:
             bucket, tag = "review", "简称兜底·建议核对"
         else:
@@ -467,8 +467,9 @@ def build_overview(S):
             "key": rk,
             "bucket": bucket,
             "statusTag": tag,
-            "canSend": (not corrupt) and (bucket in ("ready", "review", "sent", "waiting")),
-            "defaultChecked": (not corrupt) and (bucket == "ready"),
+            "canSend": not corrupt and not r.get("_stale") and not is_uncertain,
+            "defaultChecked": (not corrupt and not r.get("_autoSendBlocked") and not r.get("_stale")
+                               and not is_held and not is_sent and not is_uncertain),
             "isResend": is_sent,
             "isHeld": is_held,
             "isRepost": is_repost,
@@ -493,7 +494,7 @@ def build_overview(S):
             "routeWarn": rwarn or "",
             "messageText": msg_text,
             "explain": reasons,
-            "heldReason": _clean(r.get("_heldReason")),
+            "heldReason": "账号查询失败，请重新查询" if r.get("_stale") else _clean(r.get("_heldReason")),
             "heldPending": list(r.get("_heldPending") or []),
         })
 
@@ -507,6 +508,8 @@ def build_overview(S):
             is_sent = bool(r.get("_sent"))
             is_held = bool(r.get("_held"))
             sendable = bool(r.get("_sendable"))
+            if r.get("_stale"):
+                r["_heldReason"] = "上次查询失败，请重新查询"
             is_uncertain = rk in uncertain_hg
             if corrupt:
                 bucket, tag = "review", "账本异常·禁止发送"
@@ -667,7 +670,7 @@ def build_overview(S):
                 "exportedAt": hengan_st.get("exportedAt") or "",
                 "start": hengan_st.get("start") or "",
                 "end": hengan_st.get("end") or "",
-                "dataComplete": not bool(hengan_st.get("errors")),
+                "dataComplete": hengan_st.get("coverageComplete", not bool(hengan_st.get("errors"))),
                 "errors": hengan_st.get("errors") or [],
             },
             "konka": {
@@ -685,7 +688,7 @@ def build_overview(S):
 
 # ---------------- 发送前核对（按目标群分组 + 标红重发/扣留/超时不明） ----------------
 
-def build_send_preview(S, body):
+def build_send_preview(S, body, states=None):
     ledger_st = S.LEDGER.status(S._ledger_mirrors())
     if ledger_st.get("corrupt"):
         return 409, {"ok": False, "ledgerCorrupt": True,
@@ -695,8 +698,18 @@ def build_send_preview(S, body):
     if not selected:
         return 400, {"ok": False, "message": "请先勾选要发送的车辆"}
 
-    annto_st = _load_annto_state(S, prefer_console=True)
-    hengan_st = _load_hengan_state(S)
+    if states is None:
+        states = {"annto": _load_annto_state(S, prefer_console=True), "hengan": _load_hengan_state(S)}
+    annto_st, hengan_st = states["annto"], states["hengan"]
+    if "revision" in body:
+        platforms = {it.get("platform") for it in selected}
+        if len(platforms) != 1 or not platforms.issubset(states):
+            return 400, {"ok": False, "message": "请在同一个可发送平台中选择车辆"}
+        st = states[next(iter(platforms))]
+        if not body["revision"] or body["revision"] != (st.get("revision") or st.get("exportedAt")):
+            return 409, {"ok": False, "message": "查询结果已更新，请刷新后重新选择"}
+        if "annto" in platforms and st.get("dataComplete") is False:
+            return 409, {"ok": False, "message": "安得数据不完整，请重新查询"}
     annto_by_key = {r.get("_key") or S.summary_row_key(r): r for r in (annto_st.get("summaryRows") or [])}
     hengan_by_key = {r.get("_key"): r for r in (hengan_st.get("summaryRows") or [])}
     uncertain_annto = {u.get("unit_key") for u in S.LEDGER.list_uncertain_attempts("annto")}
@@ -729,12 +742,18 @@ def build_send_preview(S, body):
         if plat == "annto" and key in annto_by_key:
             annto_rows.append(annto_by_key[key])
         elif plat == "hengan" and key in hengan_by_key:
+            if hengan_by_key[key].get("_stale"):
+                return 409, {"ok": False, "message": "该基地查询失败，请重新查询"}
             hengan_rows.append(hengan_by_key[key])
+        else:
+            return 409, {"ok": False, "message": "车辆已变化，请刷新后重新选择"}
 
     if annto_rows:
         units = S.build_manual_send_units(annto_st, annto_rows)
         for u in units:
             rows_u = u.get("rows") or [u["row"]]
+            if any(rx.get("_stale") for rx in rows_u):
+                return 409, {"ok": False, "message": "整车含查询失败的旧单据，请先重新查询"}
             r0 = rows_u[0]
             uk = r0.get("_key") or S.summary_row_key(r0)
             cid, gname, rwarn = S.route_resolve("annto", _clean(r0.get("服务平台")))
@@ -760,10 +779,11 @@ def build_send_preview(S, body):
                 "site": _clean(r0.get("服务平台")),
                 "isResend": is_resend,
                 "isHeld": is_held,
+                "heldKeys": [rx.get("_key") or S.summary_row_key(rx) for rx in rows_u if rx.get("_held")],
                 "isUncertain": is_uncertain,
                 "edited": bool(isinstance(edited, str) and edited.strip()),
                 "text": text,
-                "heldReason": _clean(r0.get("_heldReason")),
+                "heldReason": next((_clean(rx.get("_heldReason")) for rx in rows_u if rx.get("_held")), ""),
             })
 
     H = S.HENGAN_CONSOLE
@@ -818,6 +838,39 @@ def build_send_preview(S, body):
     }
 
 
+def _check_confirmation(S, body, states):
+    """沿用同一份快照复算分组，避免预览后车辆、去重状态或目的群发生变化。"""
+    selected, expected = [], {}
+    for item in body.get("items") or []:
+        keys = item.get("keys")
+        primary = item.get("primaryKey")
+        if not isinstance(keys, list) or primary not in keys or primary in expected or not _clean(item.get("text")):
+            return 400, {"ok": False, "message": "请重新核对车辆和消息内容"}
+        expected[primary] = item
+        selected.extend({"platform": item.get("platform"), "key": k} for k in keys)
+    status, preview = build_send_preview(S, {"items": selected, "revision": body.get("revision")}, states)
+    if status != 200:
+        return status, preview
+    for group in preview["groups"]:
+        for card in group["cards"]:
+            item = expected.pop(card["primaryKey"], None)
+            if not item or set(item["keys"]) != set(card["keys"]) or card["isUncertain"]:
+                return 409, {"ok": False, "message": "车辆或发送记录已变化，请重新核对"}
+            if card["isHeld"]:
+                # v3.79 允许人工提前发安得，恒安仍必须满足时间和实际发车条件。
+                if (card["platform"] != "annto" or body.get("ack") is not True
+                        or item.get("earlyKeys") != card["heldKeys"]):
+                    return 409, {"ok": False, "message": "请逐车核对尚未齐套的安得订单并确认提前发送"}
+            elif item.get("earlyKeys"):
+                return 409, {"ok": False, "message": "齐套情况已变化，请重新核对"}
+            if not body.get("personal") and (
+                    item.get("chatId") != group["chatId"] or card["isResend"] != item.get("isResend")
+                    or (card["isResend"] and body.get("ack") is not True)):
+                return 409, {"ok": False, "message": "发送记录或目标群需要重新核对"}
+    if expected:
+        return 409, {"ok": False, "message": "车辆已变化，请重新核对"}
+
+
 def execute_send_confirm(S, body):
     """在用户完成「3 发送前核对」后执行真实发送（或发个人单聊）。"""
     ledger_st = S.LEDGER.status(S._ledger_mirrors())
@@ -861,6 +914,12 @@ def execute_send_confirm(S, body):
 
     if not annto_keys and not hengan_keys:
         return 400, {"ok": False, "message": "没有可发送的安得或恒安车辆"}
+    states = {}
+    if "revision" in body:
+        states = {"annto": _load_annto_state(S, prefer_console=True), "hengan": _load_hengan_state(S)}
+        rejected = _check_confirmation(S, body, states)
+        if rejected:
+            return rejected
 
     job_id = _clean(body.get("jobId")) or None
     total_units = len(annto_keys) + len(hengan_keys)
@@ -874,7 +933,7 @@ def execute_send_confirm(S, body):
         if annto_keys:
             if job_id:
                 PROGRESS.emit(job_id, "安得 · 正在发送 %d 辆车（每车间隔约 3 秒）…" % len(annto_keys), pct=20)
-            st = _load_annto_state(S, prefer_console=True)
+            st = states.get("annto") or _load_annto_state(S, prefer_console=True)
             if personal:
                 r = S.send_selected_personal(st, annto_keys, personal_target, annto_custom)
             else:
@@ -894,7 +953,7 @@ def execute_send_confirm(S, body):
             if job_id:
                 PROGRESS.emit(job_id, "恒安 · 正在发送 %d 辆车…" % len(hengan_keys), pct=65 if annto_keys else 25)
             H = S.HENGAN_CONSOLE
-            hst = _load_hengan_state(S)
+            hst = states.get("hengan") or _load_hengan_state(S)
             if personal:
                 ks = set(hengan_keys)
                 rows = [rx for rx in (hst.get("summaryRows") or []) if rx.get("_key") in ks and rx.get("_sendable")]
@@ -925,12 +984,18 @@ def run_baseline_init(S, body):
     """正式接管同事电脑前，把当前已查到的安得/恒安车辆一键标为已发且已保存，绝不向企微发送任何消息。"""
     S.LEDGER.ensure_writable(S._ledger_mirrors())
     platforms = body.get("platforms") or ["annto", "hengan"]
+    if "hengan" in platforms:
+        cached = _load_hengan_state(S)
+        if cached.get("errors") or not cached.get("coverageComplete", not cached.get("baseKeys")):
+            return 409, {"ok": False, "message": "请完整查询全部恒安基地后再初始化"}
     when = S.state_now()
     marked_annto = 0
     marked_hengan = 0
 
     if "annto" in platforms:
         st = _load_annto_state(S, prefer_console=True)
+        if st.get("coverageComplete") is False or st.get("dataComplete") is False:
+            return 409, {"ok": False, "message": "请完整查询全部安得账号后再初始化"}
         rows = st.get("summaryRows") or []
         sent_keys = []
         cp_plates = {}
@@ -987,15 +1052,31 @@ def run_baseline_init(S, body):
 
 # ---------------- 记录与 Excel（扫描历史文件 + 一键打开本地文件/目录） ----------------
 
+def export_dirs(S):
+    return {"annto": S.local_export_dir(),
+            "hengan": S.HENGAN_CONSOLE.local_export_dir() if S.HENGAN_CONSOLE else runtime_env.HENGAN_EXPORT_DIR,
+            "konka": os.path.join(S.local_export_dir(), "康佳新飞")}
+
+
+def export_selected(S, body):
+    platform = body.get("platform")
+    if platform == "annto":
+        state = _safe_read_json(S.CONSOLE_STATE_PATH) or _safe_read_json(S.STATE_PATH)
+    elif platform == "hengan":
+        state = S.HENGAN_CONSOLE.read_state()
+    elif platform == "konka":
+        state = S.KONKA_CONSOLE.read_state()
+    else:
+        raise ValueError("请选择有效平台")
+    return 200, manual_export.export_selection(platform, state, body.get("keys"), body.get("revision"),
+                                                export_dirs(S)[platform])
+
+
 def list_records_and_exports(S):
     exports = S.LEDGER.list_exports(limit=60)
     seen_paths = {os.path.normcase(os.path.abspath(x["file_path"])) for x in exports}
     # 补充扫描本地导出目录，确保切换前的历史 Excel 也能一键打开
-    scan_dirs = [
-        ("annto", S.local_export_dir()),
-        ("hengan", S.HENGAN_CONSOLE.local_export_dir() if S.HENGAN_CONSOLE else runtime_env.HENGAN_EXPORT_DIR),
-    ]
-    for plat, d in scan_dirs:
+    for plat, d in export_dirs(S).items():
         if not d or not os.path.isdir(d):
             continue
         for name in sorted(os.listdir(d), reverse=True):
@@ -1010,17 +1091,14 @@ def list_records_and_exports(S):
             exports.append({
                 "id": 0, "platform": plat, "file_path": full, "txt_path": "",
                 "fileName": name, "dirPath": d, "exists": True, "txtExists": False,
-                "row_count": 0, "summary": "本地目录归档文件",
+                "row_count": 0, "summary": "手动导出" if "_手动导出_" in name else "本地目录归档文件",
                 "created_at": datetime.datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
                 "size": st.st_size,
             })
     exports.sort(key=lambda x: x.get("created_at") or "", reverse=True)
     return {
         "ok": True,
-        "exportDirs": {
-            "annto": S.local_export_dir(),
-            "hengan": S.HENGAN_CONSOLE.local_export_dir() if S.HENGAN_CONSOLE else runtime_env.HENGAN_EXPORT_DIR,
-        },
+        "exportDirs": export_dirs(S),
         "exports": exports[:80],
         "attempts": S.LEDGER.list_recent_attempts(limit=80),
     }
@@ -1120,6 +1198,12 @@ def handle_get(S, sub, qs=None):
     qs = qs or {}
     if sub == "overview":
         return 200, build_overview(S)
+    if sub == "annto-state":
+        state = _safe_read_json(S.CONSOLE_STATE_PATH) or _safe_read_json(S.STATE_PATH) or {"empty": True}
+        for key in ("excelOnlySummaryRows", "excelOnlyDetailRows"):
+            state.pop(key, None)
+        state["supportsAccountQuery"] = True
+        return 200, state
     if sub == "progress":
         return 200, PROGRESS.snapshot(job_id=_clean(qs.get("jobId")) or None, scope=_clean(qs.get("scope")) or None)
     if sub == "accounts":
@@ -1146,9 +1230,15 @@ def handle_post(S, sub, body):
     sub = (sub or "").strip("/")
     body = body or {}
     try:
+        if sub == "export-selected":
+            return export_selected(S, body)
         if sub == "send-preview":
             return build_send_preview(S, body)
         if sub == "send-confirm":
+            if not runtime_env.is_live():
+                return 403, {"ok": False, "message": runtime_env.TEST_MODE_MESSAGE}
+            if not body.get("revision"):
+                return 409, {"ok": False, "message": "请刷新并重新核对消息"}
             return execute_send_confirm(S, body)
         if sub == "accounts/login":
             plat = _clean(body.get("platform"))

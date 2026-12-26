@@ -28,6 +28,7 @@ import threading
 import time
 
 import runtime_env
+from query_scope import merge_scopes
 
 runtime_env.add_libs_path()
 
@@ -253,7 +254,9 @@ def read_state():
 
 def persist_state(state):
     os.makedirs(HENGAN_DIR, exist_ok=True)
-    _atomic_write_json(STATE_PATH, state)
+    # 后台任务不得覆盖调度员正在查看的手动查询结果。
+    target = STATE_PATH if state.get("trigger", "console") == "console" else STATE_PATH + ".background"
+    _atomic_write_json(target, state)
 
 
 def all_base_keys():
@@ -274,13 +277,13 @@ def normalize_base_keys(keys):
     if isinstance(keys, str):
         keys = [k for k in re.split(r"[,，\s]+", keys) if k]
     if not isinstance(keys, (list, tuple)):
-        return None
+        raise ValueError("基地列表格式错误")
     want = [str(k or "").strip() for k in keys if str(k or "").strip()]
     if not want:
         return None
     sel = [k for k in all_keys if k in want]
-    if not sel:
-        raise ValueError("所选基地无效：%s" % "、".join(want))
+    if not sel or set(want) != set(sel):
+        raise ValueError("所选基地无效：" + "、".join(want))
     if len(sel) >= len(all_keys):
         return None
     return sel
@@ -308,7 +311,7 @@ def cached_state_for(start_date, end_date, ttl=QUERY_CACHE_SECONDS, base_keys=No
         return None
     if _scope_sig(st.get("baseKeys")) != _scope_sig(base_keys):
         return None
-    if st.get("errors"):
+    if st.get("errors") or (st.get("scopeResults") and base_keys):
         return None
     try:
         at = datetime.datetime.strptime(str(st.get("exportedAt") or "")[:19], "%Y-%m-%d %H:%M:%S")
@@ -490,7 +493,7 @@ def order_time(o):
             or clean(o.get("inPlaceTime")) or clean(o.get("assignTime")) or clean(o.get("createTime")))
 
 
-def pull_orders(start_date, end_date, base_keys=None, job_id=None):
+def pull_orders(start_date, end_date, base_keys=None, job_id=None, results=None):
     """拉取建单时间在 [start_date-7天, end_date] 的派车单。返回 (orders, errors)。
     h1.17：base_keys 为所选基地 key 列表（None = 全部三基地）；操作台「查询」只拉所选基地。"""
     data = HA.load_accounts()
@@ -514,9 +517,13 @@ def pull_orders(start_date, end_date, base_keys=None, job_id=None):
     for a_idx, acc in enumerate(accs):
         PROGRESS.check_cancelled(job_id)
         bname = acc.get("name") or acc.get("key")
+        result = {"key": acc["key"], "name": bname, "ok": False, "count": 0}
+        if results is not None:
+            results.append(result)
         base_pct = 10 + int(50.0 * a_idx / total_bases)
         if not acc.get("token"):
             errors.append("%s：尚未登录" % bname)
+            result["message"] = errors[-1]
             PROGRESS.emit(job_id, "恒安 · %s 尚未登录，已跳过" % bname, pct=base_pct)
             continue
         if ("tenant" in acc or "subTenant" in acc) and (
@@ -524,22 +531,22 @@ def pull_orders(start_date, end_date, base_keys=None, job_id=None):
             and str(acc.get("subTenant") or "").strip() in ("", "0000", "MDAwMA==")
         ):
             errors.append("%s：未选定基地租户（0000），请在「设置 → 账号」点重新登录并在窗口左上角选择对应基地" % bname)
+            result["message"] = errors[-1]
             PROGRESS.emit(job_id, "恒安 · %s 未选定基地租户（0000），已跳过" % bname, pct=base_pct)
             continue
         PROGRESS.emit(job_id, "恒安 · 正在查询 %s（%d/%d）…" % (bname, a_idx + 1, total_bases), pct=base_pct)
-        got = 0
+        page_orders, received = [], 0
         try:
             for page in range(1, MAX_PAGES + 1):
                 PROGRESS.check_cancelled(job_id)
                 st, j = HA.query_dispatch_page(acc, size=PAGE_SIZE, current=page, start=qs, end=qe)
-                code = j.get("code")
-                if code != 0:
-                    msg = str(j.get("msg") or ("HTTP %s" % st))
-                    if page == 1:
-                        errors.append("%s：%s（登录可能已过期，需重新 login）" % (acc.get("name"), msg))
-                        PROGRESS.emit(job_id, "恒安 · %s 查询失败：%s" % (bname, msg))
-                    break
-                recs = ((j.get("data") or {}).get("records")) or []
+                if st != 200 or j.get("code") != 0:
+                    raise HenganError(str(j.get("msg") or ("HTTP %s" % st)))
+                data_page = j.get("data") or {}
+                recs = data_page.get("records")
+                if not isinstance(recs, list):
+                    raise HenganError("派车单列表缺失")
+                received += len(recs)
                 for raw in recs:
                     # 网页账号本身只返回本承运商（青岛正弘）的派车单；这里再做一次防御性过滤，
                     # 异常情况下出现其他承运商的单直接丢弃、不进入后续任何处理。
@@ -550,37 +557,39 @@ def pull_orders(start_date, end_date, base_keys=None, job_id=None):
                     # 不再调用恒快达小程序端接口（不越权、不额外发请求）。
                     if _is_own_carrier(raw):
                         o["track"] = raw
-                    orders.append(o)
-                    got += 1
-                total = (j.get("data") or {}).get("total")
-                PROGRESS.emit(job_id, "恒安 · %s 第 %d 页已拉 %d 单" % (bname, page, got),
+                    page_orders.append(o)
+                total = data_page.get("total")
+                PROGRESS.emit(job_id, "恒安 · %s 第 %d 页已拉 %d 单" % (bname, page, len(page_orders)),
                               pct=min(62, base_pct + int(40.0 / total_bases)))
-                if len(recs) < PAGE_SIZE or (total is not None and got >= int(total or 0)):
+                if total is not None and received > int(total):
+                    raise HenganError("派车单总数不一致")
+                if len(recs) < PAGE_SIZE or (total is not None and received == int(total)):
+                    if total is not None and received != int(total):
+                        raise HenganError("派车单分页未取完整")
                     break
                 if job_id:
                     PROGRESS.sleep(job_id, random.uniform(*PAGE_INTERVAL_RANGE))   # 还有下一页：随机等 1~2 秒
                 else:
                     time.sleep(random.uniform(*PAGE_INTERVAL_RANGE))
             else:
-                pass
-            if got:
-                ok_bases += 1
-                PROGRESS.emit(job_id, "恒安 · %s 查询完成（%d 单）" % (bname, got))
-            elif not any(e.startswith(acc.get("name") or "") for e in errors):
-                # 接口正常但没有数据：也算连通的基地
-                ok_bases += 1
-                PROGRESS.emit(job_id, "恒安 · %s 暂无派车单" % bname)
+                raise HenganError("派车单超过分页上限")
+            orders.extend(page_orders)
+            ok_bases += 1
+            result.update(ok=True, count=len(page_orders), message="",
+                          matched=sum(1 for o in page_orders if o.get("track")))
+            PROGRESS.emit(job_id, "恒安 · %s 查询完成（%d 单）" % (bname, len(page_orders)))
         except JobCancelledError:
             raise
         except Exception as exc:
             errors.append("%s：请求失败 %s" % (acc.get("name"), exc))
+            result["message"] = errors[-1]
             PROGRESS.emit(job_id, "恒安 · %s 请求异常：%s" % (bname, exc))
         if a_idx < len(accs) - 1:
             if job_id:
                 PROGRESS.sleep(job_id, random.uniform(*BASE_INTERVAL_RANGE))   # 下一个基地前随机等 0.5~1 秒
             else:
                 time.sleep(random.uniform(*BASE_INTERVAL_RANGE))
-    if ok_bases == 0:
+    if ok_bases == 0 and results is None:
         raise HenganError("所查基地数据拉取全部失败：" + "；".join(errors or ["未知错误"]))
     return orders, errors
 
@@ -765,7 +774,7 @@ def _is_report_row(r):
 def _is_sendable_row(r):
     """是否可发送（并可在发送成功后存入 Excel）：只限已实际发车（在途及以后：有发车时间或物流状态到在途），
     且已过 14:00 发送门槛、未被扣留。已装车/已到位但尚未发车的趟只进汇总展示，不发群、不存 Excel。"""
-    return bool(r.get("_ready")) and not r.get("_held") and _is_report_row(r) and _is_departed_row(r)
+    return not r.get("_stale") and bool(r.get("_ready")) and not r.get("_held") and _is_report_row(r) and _is_departed_row(r)
 
 
 def _fnum(v):
@@ -1010,7 +1019,7 @@ def build_rows(trips, start_date, end_date, now=None):
                 "开单台数": o.get("qty") or 0, "开单体积": o.get("vol") or 0, "开单毛重": o.get("gross") or 0,
                 "cp单号": o["no"],
                 "收货地址": "；".join(dict.fromkeys([_addr_plain(c) for c in (o.get("customers") or []) if _addr_plain(c)])),
-                "_tripKey": row["_key"], "_held": held,
+                "_baseKey": row["_baseKey"], "_tripKey": row["_key"], "_held": held,
             }
             drow["_key"] = detail_key(drow)
             drow["_cpKey"] = cp_key(o["no"])
@@ -1639,7 +1648,9 @@ def run_query(start_date, end_date, trigger="console", base_keys=None, job_id=No
     if job_id:
         PROGRESS.start("hengan", "正在联网查询恒安（%s ~ %s）" % (start_date, end_date), job_id=job_id)
     try:
-        orders, errors = pull_orders(start_date, end_date, base_keys=base_keys, job_id=job_id)
+        manual = trigger == "console"
+        results = [] if manual else None
+        orders, errors = pull_orders(start_date, end_date, base_keys=base_keys, job_id=job_id, results=results)
         PROGRESS.check_cancelled(job_id)
         # 物流状态 / 实际装货量已在 pull_orders 里随同一条网页记录带入（o["track"]），无额外请求
         matched = sum(1 for o in orders if o.get("track"))
@@ -1654,19 +1665,32 @@ def run_query(start_date, end_date, trigger="console", base_keys=None, job_id=No
             raise
         except Exception as exc:
             log("enrich warehouses failed: %s" % exc)
-        customer_rows = build_customer_rows(summary_rows)
-        composition_rows = build_composition_rows(summary_rows)
-        departed_rows = [r for r in summary_rows if r.get("_departed")]
-        report_rows = [r for r in summary_rows if _is_report_row(r)]
+        PROGRESS.check_cancelled(job_id)
         state = {
             "ok": True, "empty": False, "version": VERSION, "start": start_date, "end": end_date,
             "exportedAt": now_str(), "trigger": trigger, "errors": errors, "trackErrors": track_errors,
-            "baseKeys": list(base_keys) if base_keys else [],
-            "accounts": public_accounts(False),
-            "summaryRows": summary_rows, "detailRows": detail_rows, "customerRows": customer_rows,
-            "compositionRows": composition_rows, "customerBuild": VERSION, "compositionBuild": VERSION,
-            "metricsBuild": VERSION,
+            "baseKeys": list(base_keys) if base_keys else [], "accounts": public_accounts(False),
+            "summaryRows": summary_rows, "detailRows": detail_rows,
+            "customerBuild": VERSION, "compositionBuild": VERSION, "metricsBuild": VERSION,
         }
+        if manual:
+            old = read_state()
+            if not any(r["ok"] for r in results) and (old.get("start"), old.get("end")) != (start_date, end_date):
+                raise HenganError("；".join(errors) or "查询失败")
+            state, retained = merge_scopes(old, state, results, "summaryRows", "_baseKey",
+                                           "exportedAt", all_base_keys())
+            keep = {r["_key"] for r in retained}
+            detail_rows.extend(d for d in old.get("detailRows", []) if d.get("_tripKey") in keep)
+            summary_rows = state["summaryRows"]
+            summary_rows.sort(key=lambda r: (r["日期"], r["服务平台"], r["车牌号"]), reverse=True)
+            # 保留原基地的门禁判定，只有重新查询后才允许放行。
+            state["errors"] = [r["message"] for r in state["scopeResults"] if not r["ok"]]
+            state["results"] = results
+            matched = sum(r.get("matched", 0) for r in state["scopeResults"] if r["ok"])
+        customer_rows = state["customerRows"] = build_customer_rows(summary_rows)
+        composition_rows = state["compositionRows"] = build_composition_rows(summary_rows)
+        departed_rows = [r for r in summary_rows if r.get("_departed")]
+        report_rows = [r for r in summary_rows if _is_report_row(r)]
         ready = [r for r in report_rows if _is_sendable_row(r)]  # h1.13：只统计已实际发车（在途）可发的趟
         held = [r for r in summary_rows if r.get("_held")]
         state["stats"] = {
@@ -1686,11 +1710,14 @@ def run_query(start_date, end_date, trigger="console", base_keys=None, job_id=No
             "bases": sorted(set(r.get("服务平台") for r in summary_rows)),
         }
         annotate(state)
+        PROGRESS.check_cancelled(job_id)
         persist_state(state)
         RUNTIME["lastQueryAt"] = state["exportedAt"]
         log("query %s~%s bases=%s trigger=%s orders=%d trips=%d ready=%d held=%d errors=%d" % (
             start_date, end_date, ",".join(base_keys) if base_keys else "all",
             trigger, len(orders), len(summary_rows), len(ready), len(held), len(errors)))
+        if manual and not any(r["ok"] for r in results):
+            raise HenganError("；".join(errors))
         return state
     finally:
         OP_LOCK.release()
@@ -1909,6 +1936,7 @@ def handle_get(sub, query=None):
     sub = (sub or "state").strip("/") or "state"
     if sub == "state":
         st = read_state()
+        st["config"] = public_config()
         if not st.get("empty"):
             ensure_derived(st)
             annotate(st)
@@ -1968,7 +1996,9 @@ def handle_post(sub, body):
                     PROGRESS.finish(job_id, ok=False, message=str(exc))
                 raise
             if job_id:
-                PROGRESS.finish(job_id, ok=True, message="恒安查询完成：共 %d 辆" % len(state.get("summaryRows") or []))
+                complete = all(r["ok"] for r in state["results"])
+                PROGRESS.finish(job_id, ok=complete, message="恒安%s · 本次更新 %d 辆" % (
+                    "查询完成" if complete else "部分失败", state["refreshedCount"]))
             state["config"] = public_config()
             return 200, state
         if sub == "preview":

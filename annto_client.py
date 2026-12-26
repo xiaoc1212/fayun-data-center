@@ -6,6 +6,7 @@
 """
 import datetime
 import json
+from query_scope import annto_request
 import os
 import random
 import shutil
@@ -897,6 +898,15 @@ class AnntoAccountPool:
         with self._lock:
             return {k: dict(v) for k, v in self._login.items()}
 
+    def _query_accounts(self):
+        accounts = self.enabled_accounts()
+        scope = annto_request.get()
+        if scope and scope["keys"]:
+            accounts = [a for a in accounts if a["id"] in scope["keys"]]
+            if len(accounts) != len(scope["keys"]):
+                raise AnntoError("所选安得账号不可用，请检查账号设置")
+        return accounts
+
     # ---------- 查询 ----------
     def query_by_page(self, start_dt, end_dt, page_size=100, max_pages=200, extra_param=None,
                       on_progress=None, cancel_check=None):
@@ -904,8 +914,8 @@ class AnntoAccountPool:
         seen = set()
         errors = []
         results = []
-        accs = self.enabled_accounts()
-        primary = self.primary()
+        accs = self._query_accounts()
+        primary = next((a for a in accs if a["id"] == "main"), accs[0] if accs else None)
         for idx_a, acc in enumerate(accs):
             if cancel_check:
                 cancel_check()
@@ -965,6 +975,13 @@ class AnntoAccountPool:
                     # 只保留最近的归属记录，避免常驻内存膨胀
                     for k in list(self._cp_owner.keys())[:2000]:
                         self._cp_owner.pop(k, None)
+        scope = annto_request.get()
+        if scope is not None and "results" in scope:
+            # 一次查询可能拆成多个日期窗口。有任一段失败就不替换该账号的旧数据。
+            for result in results:
+                prev = scope["results"].get(result["id"])
+                if not prev or prev["ok"]:
+                    scope["results"][result["id"]] = dict(result, count=(prev or {}).get("count", 0) + result["count"])
         with self._lock:
             self._errors = errors
             self._last_results = results
@@ -974,7 +991,7 @@ class AnntoAccountPool:
         cp = str(dispatch_no or "").strip()
         with self._lock:
             aid = self._cp_owner.get(cp)
-        accs = self.enabled_accounts()
+        accs = self._query_accounts()
         order = [a for a in accs if a["id"] == aid] + [a for a in accs if a["id"] != aid]
         errs = []
         for acc in order:

@@ -16,7 +16,7 @@ XLSX_WIDTHS = {
 }
 
 
-def write_xlsx(path, summary_rows, detail_rows, columns=None, widths=None):
+def write_xlsx(path, summary_rows, detail_rows, columns=None, widths=None, manual=None):
     """一个 Excel 工作簿两个 Sheet：按车汇总、按车明细。"""
     if not HAS_XLSX:
         raise RuntimeError("缺少 openpyxl 依赖，无法生成 Excel")
@@ -29,7 +29,8 @@ def write_xlsx(path, summary_rows, detail_rows, columns=None, widths=None):
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
 
     def fill_sheet(ws, rows):
-        ws.append(cols)
+        labels = {"cp单号": "运输单号", "服务平台": "发货仓库", "日期": "归属时间"} if manual == "konka" else {}
+        ws.append([labels.get(c, c) for c in cols])
         for c in range(1, len(cols) + 1):
             cell = ws.cell(row=1, column=c)
             cell.font = Font(bold=True, color="1F3864")
@@ -41,7 +42,12 @@ def write_xlsx(path, summary_rows, detail_rows, columns=None, widths=None):
                 r.get("日期") or "", r.get("服务平台") or "", r.get("车牌号") or "", r.get("司机名字") or "",
                 str(r.get("电话") or ""), float(r.get("台数") or 0), float(r.get("体积") or 0),
                 float(r.get("毛重") or 0), r.get("cp单号") or "", r.get("收货地址") or "",
-            ])
+            ] + [r.get(col) for col in cols[len(DEFAULT_COLUMNS):]])
+        if manual:
+            for row in ws.iter_rows(min_row=2):
+                for cell in row:
+                    if isinstance(cell.value, str):
+                        cell.data_type = "s"  # 平台文字一律写成文本，不执行 Excel 公式
         for i, col in enumerate(cols, 1):
             ws.column_dimensions[get_column_letter(i)].width = wmap.get(col, 14)
         for row in ws.iter_rows(min_row=2, min_col=5, max_col=5):
@@ -56,6 +62,7 @@ def write_xlsx(path, summary_rows, detail_rows, columns=None, widths=None):
     ws1 = wb.active
     ws1.title = "按车汇总"
     fill_sheet(ws1, summary_rows)
-    ws2 = wb.create_sheet("按车明细")
-    fill_sheet(ws2, detail_rows)
+    if manual != "konka":
+        ws2 = wb.create_sheet("按车明细")
+        fill_sheet(ws2, detail_rows)
     wb.save(path)

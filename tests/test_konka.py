@@ -176,6 +176,33 @@ class KonkaCase(unittest.TestCase):
         self.assertEqual(self.run_login("xinfei", {"siteDataPermissionCode": "site-xinfei"})["state"], "ok")
         self.assertEqual(KA.load_account("xinfei")["status"], "online")
 
+    def test_scoped_refresh_export_and_empty_result(self):
+        import manual_export
+        from openpyxl import load_workbook
+
+        for key in ("konka", "xinfei"):
+            self.login(key, [transport(key, "2030-01-10 08:00:00")], [waybill("W", key)])
+        self.query()
+        self.site.calls.clear()
+        self.query(keys=["xinfei"])
+        self.assertTrue(self.site.calls)
+        expected = KA.load_account("xinfei")["headers"]["Authorization"]
+        self.assertEqual({t for t, *_ in self.site.calls}, {expected})
+        state = KC.read_state()
+        self.assertEqual(len(state["rows"]), 2)
+        key = next(r["_key"] for r in state["rows"] if r["_account"] == "xinfei")
+        out = manual_export.export_selection("konka", state, [key], state["revision"], self.dir)
+        wb = load_workbook(out["path"])
+        self.assertEqual(wb.sheetnames, ["按车汇总"])
+        self.assertEqual(wb.active.max_row, 2)
+        self.assertEqual(wb.active["I2"].value, "xinfei")
+        headings = [cell.value for cell in wb.active[1]]
+        self.assertEqual(wb.active.cell(2, headings.index("运单号") + 1).value, "W")
+        wb.close()
+        self.login("xinfei")
+        self.query(keys=["xinfei"])
+        self.assertEqual([r["_account"] for r in KC.read_state()["rows"]], ["konka"])
+
     def test_route_platform_kept(self):
         got = server.sanitize_routes([{"groupName": "a", "platform": "konka"}, {"groupName": "b", "platform": "新飞"}])
         self.assertEqual([r["platform"] for r in got], ["konka", "konka"])
