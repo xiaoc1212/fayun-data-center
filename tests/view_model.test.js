@@ -158,14 +158,14 @@ const tests = {
     const gs = [
       { key: "code", label: "能不能发", options: ["可发", "未齐套", "已发送"], values: u => [u.label] },
       { key: "note", label: "需要留意", more: true, alert: true, hideZero: true,
-        options: ["含已发的单", "简称未命中", "消息已手改"], values: u => u.id === "a" ? ["简称未命中"] : [] },
+        options: ["含已发的单", "未匹配仓库", "消息已手改"], values: u => u.id === "a" ? ["未匹配仓库"] : [] },
     ];
     const [main, note] = VM.facets(units, gs, { note: ["消息已手改"] }, "");
     assert.strictEqual(main.more, false);
     assert.strictEqual(main.options.length, 4);
     assert.strictEqual(note.more, true);
     assert.strictEqual(note.alert, true);
-    assert.deepStrictEqual(note.options.map(o => [o.value, o.count, o.on]), [["简称未命中", 1, false], ["消息已手改", 0, true]]);
+    assert.deepStrictEqual(note.options.map(o => [o.value, o.count, o.on]), [["未匹配仓库", 1, false], ["消息已手改", 0, true]]);
   },
   "固定筛选行 fixed 默认全部勾选锁定且保留计数与提示"() {
     const gs = [
@@ -185,6 +185,20 @@ const tests = {
     assert.deepStrictEqual(emptySite.options, [{ value: "清水", count: 0, on: true, fixed: true }]);
     // 固定项不放进 picked，不会误滤掉数据
     assert.deepStrictEqual(ids(VM.filter(qsUnits, gs, { code: ["可发"] }, "")), ["q1"]);
+  },
+  "清水单车含多状态 CP 时按单据状态筛选可命中，固定所属账号同步计数"() {
+    const qsUnits = [
+      unit("q1", "qingshui", "未齐套", "芜湖清水基干中心", { account: "青佳", statuses: ["在途", "待到车"] }),
+      unit("q2", "qingshui", "可发", "芜湖清水基干中心", { account: "青佳", statuses: ["在途", "抵达"] }),
+    ];
+    const gs = [
+      { key: "status", label: "单据状态", more: true, hideZero: true, options: ["待到车", "在途", "抵达"], values: u => u.statuses },
+      { key: "account", label: "所属账号", more: true, fixed: true, fixedTip: "本页固定范围", options: ["青佳"], values: u => [u.account] },
+    ];
+    assert.deepStrictEqual(ids(VM.filter(qsUnits, gs, { status: ["待到车"] }, "")), ["q1"]);
+    const [st, acc] = VM.facets(qsUnits, gs, { status: ["待到车"] }, "");
+    assert.deepStrictEqual(st.options.map(o => [o.value, o.count, o.on]), [["待到车", 1, true], ["在途", 2, false], ["抵达", 1, false]]);
+    assert.deepStrictEqual(acc.options, [{ value: "青佳", count: 1, on: true, fixed: true }]);
   },
 };
 let failed = 0;

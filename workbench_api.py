@@ -277,13 +277,13 @@ def explain_annto_dest(S, addr, city=None, receivers=None, site=None, cat=None):
     else:
         ch = S._match_custom_warehouse_rule(s, rtext, c, site)
         if ch is not None:
-            reason = "命中自定义仓库规则「%s」" % ch.get("name")
+            reason = "匹配自定义仓库规则「%s」" % ch.get("name")
         elif c and S._is_external_hengan_cat(cat) and any(k in s for k in S.HENGAN_ADDR_KEYWORDS):
             reason = "恒安外部非家电业务，按收货仓库名显示"
         elif c == "潍坊" and _clean(cat) and any(k in _clean(cat) for k in S.BINGXI_CAT_KEYWORDS) and any(k in s for k in S.WEIFANG_CHUANHUA_ADDR_KW):
             reason = "冰洗发潍坊规则：传化地址统一归入潍坊中心仓"
         elif label.endswith("客户"):
-            reason = "未命中仓库对照表，已模糊为「城市+客户」防暴露小客户地址"
+            reason = "未匹配到仓库对照表，已模糊为「城市+客户」防暴露小客户地址"
             is_fallback = True
         else:
             wuhu = "芜湖" in _clean(site)
@@ -307,7 +307,7 @@ def explain_annto_dest(S, addr, city=None, receivers=None, site=None, cat=None):
                 hit_name = rule["name"]
                 break
             if hit_name and hit_name == label:
-                reason = "命中内置仓库对照表「%s」" % hit_name
+                reason = "匹配内置仓库对照表「%s」" % hit_name
             elif hit_name and hit_name != label:
                 reason = "同址按收货客户渠道细分（原仓 %s → %s）" % (hit_name, label)
             elif "中心仓" in label:
@@ -484,7 +484,7 @@ def build_overview(S):
         elif is_sent:
             bucket, tag = "sent", "已发送"
         elif has_fallback:
-            bucket, tag = "review", "简称兜底·建议核对"
+            bucket, tag = "review", "未匹配仓库·建议核对"
         else:
             bucket, tag = "ready", "可发"
 

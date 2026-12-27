@@ -205,9 +205,13 @@ button.lk.pl{color:#1551B5}
 
 /* 统一平台页 */
 :root{--nav:180px}
-.nav{width:var(--nav);padding:16px 10px;background:#132b42}
-.nv.site{display:flex;align-items:flex-start;flex-direction:column;gap:4px;padding:12px;font-size:15px}
-.nv.site small{display:block;font:12px/1.6 system-ui;color:#c2d2df}
+.nav{width:var(--nav);padding:14px 10px;gap:2px;background:#132b42}
+.nav .brand{padding:0 10px 10px;font-size:18px}
+.nav .sec{margin:8px 10px 3px;padding-top:8px;font-size:12px}
+.nv{min-height:36px;padding:0 10px;gap:6px;font-size:14px;justify-content:space-between}
+.nv .pill{margin-left:auto}
+.nv.site{display:flex;align-items:flex-start;flex-direction:column;gap:4px;padding:9px 10px;font-size:14px}
+.nv.site small{display:block;font:12px/1.5 system-ui;color:#c2d2df}
 .nv.site[aria-current=page] small{color:#e2eeff}
 .nv.site .pill{margin:0}
 .main{background:#f1f4f8;padding:12px 16px calc(var(--dock,0px) + 24px)}
@@ -296,12 +300,16 @@ button.lk.pl{color:#1551B5}
 .tl small{margin-left:8px;padding:0 6px;border-radius:4px;background:var(--k);color:#fff;font-size:11px}
 .tl .now{border-color:var(--k);background:var(--kl);box-shadow:inset 0 0 0 1px var(--k)}
 
-/* ② 筛选：灰底，选项全部平铺 */
+/* ② 筛选：灰底，左主右辅双栏常展开 */
 .look{background:#F5F7F8}
 .look #bq{width:300px;max-width:100%}
-.fg{display:grid;gap:4px;margin-top:6px}
+.fg-cols{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;margin-top:6px;align-items:start}
+.fg{display:grid;gap:4px}
+.fg-side{padding-top:6px;border-top:1px dashed #D6DDE2}
 .g{display:grid;grid-template-columns:68px minmax(0,1fr);align-items:start}
 .g .lbl{line-height:26px;color:#2F3C44}
+.g.alert-g .lbl{color:#7A3500}
+.g.alert-g .chip:not(.on){border-color:#E2B48C;background:#FDF6EE;color:#7A3500}
 .opts{display:flex;flex-wrap:wrap;gap:4px}
 .chip{display:inline-flex;align-items:center;gap:5px;min-height:26px;padding:0 8px;border:1px solid #CFD6DA;border-radius:5px;background:#fff;font-size:12px;white-space:nowrap;cursor:pointer}
 .chip input{width:13px!important;height:13px!important}
@@ -313,9 +321,11 @@ button.lk.pl{color:#1551B5}
 .chip.fixed input:disabled{opacity:1;cursor:default}
 .fixed-note{display:inline-flex;align-items:center;margin-left:4px;font-size:12px;color:#6A767D}
 .chip.zero{color:#727D84;background:transparent}
-.fg-more{display:grid;gap:4px;margin-top:6px;padding-top:6px;border-top:1px dashed #D6DDE2}
-.sb.has-on{border-color:var(--k);background:var(--kl);color:var(--kd);font-weight:600}
-.sb.has-warn{border-color:#E2B48C;background:#FDF3E8;color:#7A3500;font-weight:600}
+@media(min-width:1160px){
+  .fg-cols{grid-template-columns:minmax(0,1.55fr) minmax(300px,1fr);gap:6px 16px}
+  .fg-cols.one{grid-template-columns:minmax(0,1fr)}
+  .fg-side{padding-top:0;border-top:0;padding-left:14px;border-left:1px solid #DCE2E6}
+}
 
 /* ③ 使用：绿框，滚动时留在顶部 */
 .use{position:sticky;top:0;z-index:12;border-color:#9FCDB8;background:#F0F9F4;box-shadow:0 2px 6px rgba(20,60,45,.08)}
@@ -344,14 +354,20 @@ button.lk.pl{color:#1551B5}
 .vd.ready,.vd.repost{background:#DDF1E6;color:#12523F}
 .vd.held,.vd.unverified,.vd.before14,.vd.departure,.vd.wait22,.vd.refetch{background:#FDE6D2;color:#7A3500}
 .vd.uncertain,.vd.mixed,.vd.expired{background:#FBE3E1;color:#A3211A}
-.mini{display:inline-block;margin-left:4px;padding:0 5px;border-radius:3px;background:#E6EAEC;color:#46525A;font-size:11px;white-space:nowrap}
+.mini{display:inline-block;margin-left:4px;padding:0 5px;border-radius:3px;background:#E6EAEC;color:#46525A;font-size:11px;font-weight:600;white-space:nowrap}
 .mini.red{background:#A3211A;color:#fff}
+.mini.warn{background:#FDE6D2;color:#7A3500}
+.mini.ok{background:#DDF1E6;color:#12523F}
+.mini.acc{margin-left:0;margin-right:4px;background:#E5EFFB;color:#0E3C8A}
+.st-list{display:flex;flex-wrap:wrap;gap:3px;margin-top:3px}
+.st-list .doc-st{padding:1px 6px;font-size:11px}
 .t.bt .pl{font-size:14px;white-space:nowrap}
 .dim td{color:#5B676E}
 .tree .truck td{border-top:1px solid #CFC2E0}
 .tree .truck .drv{font-size:14px}
 .tree .old td:first-child{box-shadow:inset 4px 0 0 #A3211A}
 .tree .cp td{padding-top:3px;padding-bottom:3px;background:#FAF8FD;font-size:12px}
+.t.bt .sub-row td{padding-top:3px;padding-bottom:3px;background:#F7F9FB;font-size:12px}
 .t .out{color:#6F7A81;font-style:italic}
 .part td:first-child{box-shadow:inset 4px 0 0 #C98A3C}
 .pane{min-width:0;border:1px solid var(--kb);border-top:3px solid var(--k);border-radius:8px;background:#fff}
@@ -393,14 +409,15 @@ button.lk.pl{color:#1551B5}
 /* 中小屏和放大显示：导航收窄，把宽度让给表格 */
 @media(min-width:821px) and (max-width:1399px){
   :root{--nav:84px}
-  .nav{padding:12px 6px}
-  .nav .brand{padding:0 4px 8px;font-size:13px;line-height:1.4;text-align:center}
-  .nav .sec{margin:4px 6px 0;padding:0;height:1px;overflow:hidden;border:0;border-top:1px solid #3A505B}
-  .nav .hr{margin:6px}
-  .nv{justify-content:center;padding:0 2px;font-size:14px;text-align:center}
-  .nv.site{align-items:center;justify-content:center;gap:2px;padding:8px 2px;font-size:15px}
+  .nav{padding:10px 5px}
+  .nav .brand{padding:0 2px 6px;font-size:13px;line-height:1.35;text-align:center}
+  .nav .sec{margin:4px 4px 2px;padding:0;height:1px;overflow:hidden;border:0;border-top:1px solid #3A505B}
+  .nav .hr{margin:4px}
+  .nv{justify-content:center;min-height:32px;padding:0 2px;font-size:12px;text-align:center}
+  .nv .pill{display:none}
+  .nv.site{align-items:center;justify-content:center;gap:2px;padding:7px 2px;font-size:14px}
   .nv.site small{display:none}
-  .nv.site .pill{padding:0 5px;font-size:11px}
+  .nv.site .pill{display:inline-block;padding:0 5px;font-size:11px}
   .mode{padding:8px 4px;font-size:11px;text-align:center}
   .main{padding-left:12px;padding-right:12px}
   .fetch h2 small{display:none}
@@ -458,3 +475,17 @@ button.lk.pl{color:#1551B5}
 .sim-list{display:flex;flex-direction:column;gap:8px;max-height:460px;overflow-y:auto;padding-right:2px}
 .sim-item{border:1px solid #E1E6EA;border-radius:6px;background:#fff;padding:8px 10px;display:flex;flex-direction:column;gap:6px}
 .sim-msg{margin:0;padding:8px 10px;border-radius:5px;background:#F5F7F9;border:1px solid #E6EAEC;font:12px/1.55 'PingFang SC','Microsoft YaHei UI','Microsoft YaHei',sans-serif;white-space:pre-wrap;overflow-wrap:anywhere}
+
+/* ==================== 仓库简称 IF → THEN 规则表单 ==================== */
+.rule-flow{display:grid;grid-template-columns:minmax(0,1fr);gap:12px;align-items:stretch}
+.rule-if{padding:14px;border:1px solid #D5DEE4;border-radius:8px;background:#F7FAFC;display:flex;flex-direction:column;gap:12px}
+.rule-then{padding:14px;border:2px solid #1551B5;border-radius:8px;background:#EEF4FD;display:flex;flex-direction:column;gap:10px;justify-content:center}
+.rule-step{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:700;color:#1A2227}
+.rule-step em{display:inline-flex;align-items:center;justify-content:center;padding:1px 8px;border-radius:4px;background:#4B6374;color:#fff;font-size:12px;font-style:normal}
+.rule-then .rule-step{color:#0E3C8A}
+.rule-then .rule-step em{background:#1551B5}
+.rule-then .in{min-height:42px;font-size:15px;font-weight:600;border-color:#8BB0E8;background:#fff}
+.rule-arrow{font-weight:700;color:#1551B5;margin-right:4px}
+@media(min-width:1040px){
+  .rule-flow{grid-template-columns:minmax(0,1.7fr) minmax(260px,1fr)}
+}

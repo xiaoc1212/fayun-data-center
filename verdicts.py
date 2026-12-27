@@ -176,7 +176,7 @@ class _Annto:
         if u["hasSent"] and u["code"] != "mixed":
             out[0] = _check("annto-dedupe", "warn", "发送去重", "其中 %d 张已发过（%s），人工发送会带上整车" % (len(old), _join(x["cp"] for x in old)))
         if u["fallbackName"]:
-            out.append(_check("", "warn", "仓库简称", "没有命中简称规则，目前写成「%s」" % u["destination"]))
+            out.append(_check("", "warn", "仓库简称", "未匹配到仓库简称，目前写成「%s」" % u["destination"]))
         if not u["group"]["bound"]:
             out.append(_check("", "warn", "目标群", "%s还没绑定，正式发送前要绑定" % u["group"]["name"]))
         return out
@@ -315,7 +315,7 @@ def hengan_unit(S, r, item, corrupt, now=None):
         "warehouses": list(r.get("_whNames") or []),
         "qty": r.get("台数") or 0, "volume": r.get("体积") or 0, "gross": r.get("毛重") or 0,
         "openQty": r.get("开单台数"), "openVolume": r.get("开单体积"),
-        "amount": "全部实装" if orders and len(real) == len(orders) else "部分实装" if real else "开单量",
+        "amount": "全部实装" if orders and len(real) == len(orders) else "部分实装" if real else "暂用开单量",
         "orderNos": [clean(o.get("no")) for o in orders], "statuses": [clean(r.get("_logiState")) or "未知"],
         "lines": [{"cp": clean(o.get("no")), "status": clean(o.get("logi")), "time": clean(o.get("dep")),
                    "qty": o.get("qty") or 0, "volume": o.get("vol") or 0, "realVolume": o.get("realVol"),
@@ -337,9 +337,9 @@ def hengan_unit(S, r, item, corrupt, now=None):
         _check("", "no" if code == "sent" else "warn" if code == "uncertain" else "ok", "发送去重",
                "%s 已发到%s" % (_md(unit["sentAt"]), unit["group"]["name"]) if code == "sent"
                else reason if code == "uncertain" else "这趟未发过"),
-        _check("hg-real", "ok" if unit["amount"] == "全部实装" else "warn", "数量来源",
-               {"全部实装": "订单员都已回填实装量", "部分实装": "%d / %d 单已回填，其余用开单量" % (len(real), len(orders)),
-                "开单量": "还没有回填，暂用开单量"}[unit["amount"]]),
+        _check("hg-real", "ok" if unit["amount"] == "全部实装" else "warn", "数量口径",
+               {"全部实装": "订单员均已回填实装量", "部分实装": "%d / %d 单已回填实装量，其余暂用开单量" % (len(real), len(orders)),
+                "暂用开单量": "尚未回填实装量，暂用开单量"}[unit["amount"]]),
     ]
     if manual:
         checks.append(_check("hg-manual", "warn", "要人工发", manual))

@@ -94,6 +94,16 @@ class Annto(TF.Workspace):
             self.assertNotIn("没发过", titles)
             self.assertNotIn("去重", titles)
 
+    def test_fallback_warehouse_check_avoids_jargon(self):
+        self.put("main", cases.order("F1", cases.HEFEI, "鲁B00009", "兜底甲",
+                                     [(cases.WASHER, cases.FIN, "湖北省襄阳市某无名小巷88号", 50.0, 100)]))
+        self.fetch("main")
+        u = self.units()[("car", "兜底甲")]
+        self.assertTrue(u["fallbackName"])
+        wh = next(c for c in u["checks"] if c["title"] == "仓库简称")
+        self.assertNotIn("命中", wh["detail"])
+        self.assertIn("未匹配", wh["detail"])
+
 
 class Hengan(unittest.TestCase):
     ACC = {"key": "shandong", "name": "山东基地"}
@@ -154,7 +164,10 @@ class Hengan(unittest.TestCase):
         u = self.unit(DAY + " 14:05:00", self.order(dep=DAY + " 09:00:00", real=(80, 8000, 800)), self.order("P2"))
         self.assertEqual((u["code"], u["partial"], u["reason"], u["amount"]), ("ready", True, "发车 1 / 2 单", "部分实装"))
         self.assertEqual((u["volume"], u["openVolume"]), (18, 20))
-        self.assertEqual(self.unit(DAY + " 14:05:00", self.order(dep=DAY + " 09:00:00"))["amount"], "开单量")
+        self.assertEqual(self.unit(DAY + " 14:05:00", self.order(dep=DAY + " 09:00:00"))["amount"], "暂用开单量")
+        titles = [c["title"] for c in u["checks"]]
+        self.assertIn("数量口径", titles)
+        self.assertNotIn("数量来源", titles)
 
     def test_customers_can_be_found_by_original_or_grouped_name(self):
         raw = cases.hg_order("P1", "鲁U00001", "甲", [("湖里电商成品仓（合肥）", "某路", 100, 10000, 1000)], 100, 10000, 1000, dep=DAY + " 09:00:00")

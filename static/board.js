@@ -18,11 +18,15 @@ window.Board = function (C) {
   function stateOf(p) {
     var spec = specs[p], s = S.board[p];
     if (!s) {
-      s = S.board[p] = { tab: spec.tabs[0].key, view: {}, pick: {}, q: {}, more: {}, src: {}, fold: { one: {}, all: null }, only: false,
+      s = S.board[p] = { tab: spec.tabs[0].key, view: {}, pick: {}, q: {}, src: {}, fold: {}, only: false,
         rules: store("console.rules." + p) !== false };
       spec.sources().forEach(function (x) { s.src[x.key] = true; });
     }
     return s;
+  }
+  function foldOf(p, tab) {
+    var s = stateOf(p), k = tab || s.tab;
+    return s.fold[k] || (s.fold[k] = { one: {}, all: null });
   }
   function register(spec) { specs[spec.platform] = spec; }
   function has(p) { return !!specs[p]; }
@@ -77,9 +81,17 @@ window.Board = function (C) {
     return "差 " + u.pendingList.length + " 张" + (st.length ? "：" + st.join("、") : "");
   }
   function verdict(u) {
-    var extra = (S.drafts[u.id] ? '<span class="mini">已改</span>' : "") + (S.moved[u.id] ? '<span class="mini red">已确认</span>' : "");
+    var extra = (S.drafts[u.id] ? '<span class="mini">已改</span>' : "")
+      + (S.moved[u.id] ? '<span class="mini red">已确认</span>' : "")
+      + (u.hasSent ? '<span class="mini red">含已发旧单</span>' : "")
+      + (u.partial ? '<span class="mini warn">部分发车</span>' : "")
+      + (u.manual && u.code !== "ready" ? '<span class="mini warn">需人工发</span>' : "");
     return cell(tag(u) + extra, '<span class="' + (u.hasSent ? "bad-t b7" : u.manual ? "warn-t b7" : "") + '">'
       + esc(brief(u)) + "</span>");
+  }
+  function statusBadges(list) {
+    var arr = (list || []).filter(Boolean);
+    return arr.length ? '<div class="st-list">' + arr.map(function (x) { return C.docBadge(x === "30" ? "未发车(30)" : x); }).join("") + "</div>" : "";
   }
   // cols: [标题, 宽度(px，空为自动), 是否数字]
   function table(cols, body, opt) {
@@ -144,7 +156,7 @@ window.Board = function (C) {
   // ---------- ② 筛选查看 ----------
   function renderFacetRows(list) {
     return list.map(function (g) {
-      return '<div class="g" role="group" aria-label="' + esc(g.label) + '"><span class="lbl">' + esc(g.label) + '</span><div class="opts">' + g.options.map(function (o) {
+      return '<div class="g' + (g.alert ? " alert-g" : "") + '" role="group" aria-label="' + esc(g.label) + '"><span class="lbl">' + esc(g.label) + '</span><div class="opts">' + g.options.map(function (o) {
         if (o.fixed) {
           return '<label class="chip on fixed" title="' + esc(g.fixedTip || "本页固定选项") + '"><input type="checkbox" checked disabled>' + esc(o.value) + "<i>" + o.count + "</i></label>";
         }
@@ -157,24 +169,12 @@ window.Board = function (C) {
     var tab = s.tab, picked = s.pick[tab] || {}, groups = VM.facets(pageUnits(spec.platform, tab), spec.groups(tab), picked, s.q[tab]);
     var primary = groups.filter(function (g) { return !g.more; });
     var secondary = groups.filter(function (g) { return g.more && g.options.length; });
-    var moreOpen = !!(s.more && s.more[tab]);
-    var pickedMore = secondary.reduce(function (a, g) { return a + g.options.filter(function (o) { return o.on; }).length; }, 0);
-    var alertMore = secondary.filter(function (g) { return g.alert; }).reduce(function (a, g) {
-      return a + g.options.filter(function (o) { return o.count > 0; }).length;
-    }, 0);
-    var moreBtn = "";
-    if (secondary.length) {
-      var hint = pickedMore ? "（已选 " + pickedMore + "）" : (!moreOpen && alertMore ? "（" + alertMore + " 项留意）" : "");
-      var cls = "sb" + (pickedMore ? " has-on" : (!moreOpen && alertMore ? " has-warn" : ""));
-      moreBtn = '<button class="' + cls + '" data-a="moreFilter" aria-expanded="' + moreOpen + '">'
-        + (moreOpen ? "收起更多筛选 ▴" : "更多筛选" + hint + " ▾") + "</button>";
-    }
     return '<section class="band look"><div class="row"><h2>② 筛选查看<small>仅改表格显示，不联网，不影响齐套判断、分群规则和发群</small></h2><span class="grow"></span>'
       + '<input id="bq" class="in" type="search" data-f="bq" aria-label="在结果中搜索" placeholder="' + esc(spec.searchHint) + '" value="' + esc(s.q[tab] || "")
-      + '" title="可以一次粘贴多个单号">' + moreBtn + '<button class="sb" data-a="clearPick">清除筛选</button></div><div class="fg">'
-      + renderFacetRows(primary) + "</div>"
-      + (moreOpen && secondary.length ? '<div class="fg-more">' + renderFacetRows(secondary) + "</div>" : "")
-      + "</section>";
+      + '" title="可以一次粘贴多个单号"><button class="sb" data-a="clearPick">清除筛选</button></div>'
+      + '<div class="fg-cols' + (secondary.length ? "" : " one") + '"><div class="fg">' + renderFacetRows(primary) + "</div>"
+      + (secondary.length ? '<div class="fg fg-side">' + renderFacetRows(secondary) + "</div>" : "")
+      + "</div></section>";
   }
 
   // ---------- ③ 使用 ----------
@@ -232,7 +232,7 @@ window.Board = function (C) {
         + '<textarea id="umsg" class="box" data-f="umsg" data-v="' + esc(u.id) + '" rows="' + C.lines(textOf(u)) + '"' + (lock ? " readonly" : "") + ">" + esc(textOf(u)) + "</textarea>"
         + '<div class="row"><button class="sb" data-a="copyUnit" data-v="' + esc(u.id) + '">复制</button><button class="sb" id="umsgReset" data-a="undoDraft" data-v="' + esc(u.id) + '"'
         + (draft ? "" : " hidden") + '>恢复原文</button><span class="grow"></span><span class="s' + (u.group.bound ? "" : " warn-t") + '">发到：' + esc(u.group.name) + (u.group.bound ? "" : "（未绑定）") + "</span></div>";
-      if (lost != null) h += '<div class="act"><span>数据更新后原文变了，之前手改的内容没有套用。</span><details><summary>看之前改的内容</summary><div class="old">' + esc(lost)
+      if (lost != null) h += '<div class="act"><span>数据更新后原文变了，之前手改的内容没有套用。</span><details open><summary>看之前改的内容</summary><div class="old">' + esc(lost)
         + '</div></details><div class="row"><button class="b" data-a="reuseDraft" data-v="' + esc(u.id) + '">核对过，继续用它</button><button class="b" data-a="dropLost" data-v="' + esc(u.id) + '">不用了</button></div></div>';
     } else h += '<p class="s">还没发车，发车后才有群消息。</p>';
     h += '<div class="h3">逐条判定</div><ul class="checks">' + u.checks.map(function (c) {
@@ -303,11 +303,8 @@ window.Board = function (C) {
       var x = JSON.parse(v), s = stateOf(S.view), pick = {};
       if (s.tab !== x[0]) s.shut = false;
       s.tab = x[0]; pick[x[1]] = x[2]; s.pick[s.tab] = pick; s.q[s.tab] = "";
-      var gs = specs[S.view].groups(s.tab) || [];
-      if (gs.some(function (g) { return g.key === x[1] && g.more; })) s.more[s.tab] = true;
       C.resetPages(); C.render();
     },
-    moreFilter: function () { var s = stateOf(S.view); s.more[s.tab] = !s.more[s.tab]; C.render(); },
     clearPick: function () { var s = stateOf(S.view); s.pick[s.tab] = {}; s.q[s.tab] = ""; C.resetPages(); C.render(); },
     pickUnits: function (v) {
       var p = S.view, s = stateOf(p);
@@ -330,9 +327,9 @@ window.Board = function (C) {
     unitGot: function (id) { settle(find(id), "mark_sent"); },
     unitNotGot: function (id) { settle(find(id), "allow_retry"); },
     unitAlias: function (id) { var d = find(id).destination; C.newAlias(/客户$/.test(d) ? d.replace(/客户$/, "") : ""); },
-    foldAll: function (v) { stateOf(S.view).fold = { one: {}, all: v === "open" }; C.render(); },
+    foldAll: function (v) { var s = stateOf(S.view); s.fold[s.tab] = { one: {}, all: v === "open" }; C.render(); },
     foldOne: function (id) {
-      var f = stateOf(S.view).fold;
+      var s = stateOf(S.view), f = foldOf(S.view, s.tab);
       f.one[id] = !VM.unfolded(find(id), f); C.render();
     },
     exportUnits: function () {
@@ -398,11 +395,14 @@ window.Board = function (C) {
     Object.keys(S.drafts).forEach(function (id) { if (known[id]) { mine[id] = S.drafts[id]; delete S.drafts[id]; } });
     got = VM.reconcileDrafts(mine, units(p));
     Object.assign(S.drafts, got.keep); Object.assign(S.lost, got.lost);
-    if (specs[p]) stateOf(p).shut = false;      // 新取的数据重新带出第一辆的详情
-    if (specs[p]) stateOf(p).fold = Object.assign({}, EMPTY.fold, { one: {}, all: stateOf(p).fold.all });
+    if (specs[p]) {
+      var s = stateOf(p);
+      s.shut = false;      // 新取的数据重新带出第一辆的详情
+      Object.keys(s.fold).forEach(function (k) { s.fold[k] = { one: {}, all: s.fold[k].all }; });
+    }
   }
 
   return { register: register, has: has, render: render, actions: A, change: change, field: field, clickRow: clickRow, key: key, updated: updated,
-    units: units, find: find, sources: sources, stateOf: stateOf, selectDefaults: selectDefaults, textOf: textOf, policy: policy,
-    ui: { tag: tag, pick: pick, row: row, cell: cell, verdict: verdict, table: table, pageBox: pageBox, orders: orders, ruleCard: ruleCard, countLink: countLink } };
+    units: units, find: find, sources: sources, stateOf: stateOf, foldOf: foldOf, selectDefaults: selectDefaults, textOf: textOf, policy: policy,
+    ui: { tag: tag, pick: pick, row: row, cell: cell, verdict: verdict, statusBadges: statusBadges, table: table, pageBox: pageBox, orders: orders, ruleCard: ruleCard, countLink: countLink } };
 };
