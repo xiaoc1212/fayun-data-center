@@ -154,16 +154,16 @@ const tests = {
     assert.strictEqual(sim.unmatched.length, 1);
     assert.strictEqual(sim.unmatched[0].unit.id, "u3");
   },
-  "次级筛选 hideZero 只保留有数据或已勾选的项，并保留 more/alert 标记"() {
+  "次级筛选 hideZero 只保留有数据或已勾选的项，并保留行号和 alert 标记"() {
     const gs = [
       { key: "code", label: "能不能发", options: ["可发", "未齐套", "已发送"], values: u => [u.label] },
-      { key: "note", label: "需要留意", more: true, alert: true, hideZero: true,
+      { key: "note", line: 1, label: "需要留意", alert: true, hideZero: true,
         options: ["含已发的单", "未匹配仓库", "消息已手改"], values: u => u.id === "a" ? ["未匹配仓库"] : [] },
     ];
     const [main, note] = VM.facets(units, gs, { note: ["消息已手改"] }, "");
-    assert.strictEqual(main.more, false);
+    assert.strictEqual(main.line, 3);
     assert.strictEqual(main.options.length, 4);
-    assert.strictEqual(note.more, true);
+    assert.strictEqual(note.line, 1);
     assert.strictEqual(note.alert, true);
     assert.deepStrictEqual(note.options.map(o => [o.value, o.count, o.on]), [["未匹配仓库", 1, false], ["消息已手改", 0, true]]);
   },
@@ -192,13 +192,32 @@ const tests = {
       unit("q2", "qingshui", "可发", "芜湖清水基干中心", { account: "青佳", statuses: ["在途", "抵达"] }),
     ];
     const gs = [
-      { key: "status", label: "单据状态", more: true, hideZero: true, options: ["待到车", "在途", "抵达"], values: u => u.statuses },
-      { key: "account", label: "所属账号", more: true, fixed: true, fixedTip: "本页固定范围", options: ["青佳"], values: u => [u.account] },
+      { key: "status", label: "单据状态", hideZero: true, options: ["待到车", "在途", "抵达"], values: u => u.statuses },
+      { key: "account", label: "所属账号", fixed: true, fixedTip: "本页固定范围", options: ["青佳"], values: u => [u.account] },
     ];
     assert.deepStrictEqual(ids(VM.filter(qsUnits, gs, { status: ["待到车"] }, "")), ["q1"]);
     const [st, acc] = VM.facets(qsUnits, gs, { status: ["待到车"] }, "");
     assert.deepStrictEqual(st.options.map(o => [o.value, o.count, o.on]), [["待到车", 1, true], ["在途", 2, false], ["抵达", 1, false]]);
     assert.deepStrictEqual(acc.options, [{ value: "青佳", count: 1, on: true, fixed: true }]);
+  },
+  "统一列模型：顺序固定，只有依据、单位、单号三列等各页起名，标准档在 1440 放得下"() {
+    assert.deepStrictEqual(VM.COLS.map(c => c.key), ["pick", "code", "time", "status", "whole", "plate", "basis", "driver", "from", "account", "group", "to", "qty", "volume", "gross", "no"]);
+    assert.deepStrictEqual(VM.COLS.filter(c => !c.name).map(c => c.key), ["pick", "basis", "qty", "no"]);
+    assert.deepStrictEqual(VM.COLS.filter(c => !c.width).map(c => c.key), ["to"]);
+    const standard = VM.COLS.filter(c => !c.wide).reduce((a, c) => a + c.width, 0);
+    assert.ok(standard + 110 <= 1213, "1440 窗口减去导航、边距和滚动条剩 1213，标准档固定列共 " + standard);
+  },
+  "提醒标签和筛选项同一套词，表格里的短原因放得下"() {
+    const u = unit("a", "normal", "可发", "合肥", { hasSent: true, manual: "要人工发的说明", partial: true, fallbackName: true, plate: "鲁B1", transitPlate: "鲁B2" });
+    assert.deepStrictEqual(VM.tagsOf(u, true).sort(), Object.values(VM.TAGS).sort());
+    assert.deepStrictEqual(VM.tagsOf(unit("b", "normal", "可发", "合肥", { plate: "鲁B1", transitPlate: "鲁B1" }), false), []);
+    for (const code of ["held", "unverified", "mixed", "uncertain", "pending", "repost", "stale", "corrupt", "before14", "departure", "wait22", "expired"]) {
+      const text = VM.brief({ code, pendingList: ["X"], reason: "一段很长很长的完整原因" });
+      assert.ok(text && text.length <= 7, code + "：" + text);
+    }
+    assert.strictEqual(VM.brief({ code: "held", pendingList: ["A", "B"] }), "还差 2 张");
+    assert.strictEqual(VM.brief({ code: "ready", reason: "发车 1 / 1 单" }), "");
+    assert.strictEqual(VM.statusText("30"), "未发车");
   },
 };
 let failed = 0;

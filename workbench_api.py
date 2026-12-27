@@ -269,10 +269,10 @@ def explain_annto_dest(S, addr, city=None, receivers=None, site=None, cat=None):
     s = S._norm_dest_text(addr)
     rtext = S._norm_dest_text(" ".join(_clean(x) for x in (receivers or []) if _clean(x)))
     c = _clean(city) or S.delivery_city(addr)
-    reason = "地址兜底"
+    reason = "没有匹配的规则，按地址写"
     is_fallback = False
     if not s:
-        reason = "缺少收货地址，按城市兜底"
+        reason = "缺少收货地址，按城市写"
         is_fallback = True
     else:
         ch = S._match_custom_warehouse_rule(s, rtext, c, site)
@@ -325,11 +325,11 @@ def _explain_annto_row(S, st, r, didx=None):
     acc = _clean(r.get("_accountName")) or ("智链" if r.get("_accountId") == "zhilian" else "青佳")
     reasons.append({"title": "数据来源", "detail": "安得 · %s（%s）" % (acc, site or "-")})
     if ocr and plate and ocr != plate:
-        reasons.append({"title": "抬头车牌", "detail": "装货真实车牌 %s；订单当前在途车牌 %s" % (ocr, plate)})
+        reasons.append({"title": "群消息车牌", "detail": "拍照识别 %s；订单当前在途车牌 %s" % (ocr, plate)})
     elif ocr:
-        reasons.append({"title": "抬头车牌", "detail": "装货识别 %s" % ocr})
+        reasons.append({"title": "群消息车牌", "detail": "拍照识别 %s" % ocr})
     else:
-        reasons.append({"title": "抬头车牌", "detail": "取订单当前车牌 %s" % (plate or "-")})
+        reasons.append({"title": "群消息车牌", "detail": "取订单当前车牌 %s" % (plate or "-")})
 
     # 简称来源
     groups = S.vehicle_addresses(r, didx if didx is not None else S.vehicle_detail_index(st))
@@ -354,11 +354,11 @@ def _explain_annto_row(S, st, r, didx=None):
     cps = S.cp_tokens(r)
     if r.get("_held"):
         pend = "、".join((r.get("_heldPending") or [])[:4])
-        reasons.append({"title": "齐套扣留", "detail": "%s%s" % (r.get("_heldReason") or "有未装车单据", ("：" + pend) if pend else "")})
+        reasons.append({"title": "未齐套，先不发", "detail": "%s%s" % (r.get("_heldReason") or "有未装车单据", ("：" + pend) if pend else "")})
     elif r.get("_unverified"):
         reasons.append({"title": "齐套未核实", "detail": "%s。人工确认装齐后也可以发送" % S.UNVERIFIED_REASON})
     elif r.get("_mixed"):
-        reasons.append({"title": "混有已发旧单", "detail": "同一司机这一车里有发过的 CP，已拦下，核对后可以人工发送"})
+        reasons.append({"title": "新旧单混装", "detail": "同一司机这一车里有发过的 CP，已拦下，核对后可以人工发送"})
     elif r.get("_repost"):
         rp_txt = "；".join("%s：%s → %s" % (x.get("cp"), x.get("from"), x.get("to")) for x in r["_repost"])
         reasons.append({"title": "车牌改动待补发", "detail": "在途车牌已变更（最多补发 1 次）：%s" % rp_txt})
@@ -377,12 +377,12 @@ def _explain_hengan_row(r):
     ]
     if r.get("_hasReal"):
         reasons.append({
-            "title": "数量口径",
+            "title": "数量依据",
             "detail": "采用订单员回填实装量：%s 件 / %s 方（开单 %s 件 / %s 方）" % (
                 r.get("台数"), r.get("体积"), r.get("开单台数"), r.get("开单体积")),
         })
     else:
-        reasons.append({"title": "数量口径", "detail": "尚未回填实装量，暂按开单量统计"})
+        reasons.append({"title": "数量依据", "detail": "尚未回填实装量，暂用开单"})
     if r.get("_held"):
         reasons.append({"title": "等待原因", "detail": r.get("_heldReason") or "未满足发车/14:00 发送条件"})
     elif not r.get("_sendable"):
@@ -470,7 +470,7 @@ def build_overview(S):
         is_uncertain = bool(r.get("_sendUncertain"))
 
         if corrupt:
-            bucket, tag = "review", "账本异常·禁止发送"
+            bucket, tag = "review", "发送记录异常·禁止发送"
         elif is_uncertain:
             bucket, tag = "review", "发送超时·结果不明"
         elif r.get("_stale") or (is_held and not is_sent):
@@ -478,7 +478,7 @@ def build_overview(S):
         elif is_unverified and not is_sent:
             bucket, tag = "waiting", "齐套未核实"
         elif is_mixed:
-            bucket, tag = "review", "含已发旧单·请核对"
+            bucket, tag = "review", "新旧单混装·请核对"
         elif is_repost:
             bucket, tag = "review", "车牌改动·待补发"
         elif is_sent:
@@ -543,7 +543,7 @@ def build_overview(S):
                 r["_heldReason"] = "上次查询失败，请重新查询"
             is_uncertain = rk in uncertain_hg
             if corrupt:
-                bucket, tag = "review", "账本异常·禁止发送"
+                bucket, tag = "review", "发送记录异常·禁止发送"
             elif is_uncertain:
                 bucket, tag = "review", "发送超时·结果不明"
             elif is_sent:
@@ -746,7 +746,7 @@ def build_send_preview(S, body, states=None):
     ledger_st = S.LEDGER.status(S._ledger_mirrors())
     if ledger_st.get("corrupt"):
         return 409, {"ok": False, "ledgerCorrupt": True,
-                     "message": "发送记录账本损坏，已停止发送：%s" % ledger_st.get("reason")}
+                     "message": "发送记录损坏，已停止发送：%s" % ledger_st.get("reason")}
     selected = body.get("items") or []
     custom_map = body.get("customMessages") if isinstance(body.get("customMessages"), dict) else {}
     if not selected:
@@ -940,7 +940,7 @@ def execute_send_confirm(S, body):
     ledger_st = S.LEDGER.status(S._ledger_mirrors())
     if ledger_st.get("corrupt"):
         return 409, {"ok": False, "ledgerCorrupt": True,
-                     "message": "账本已损坏，强制禁止发送：%s" % ledger_st.get("reason")}
+                     "message": "发送记录已损坏，禁止发送：%s" % ledger_st.get("reason")}
     items = body.get("items") or []
     personal = bool(body.get("personal"))
     personal_target = _clean(body.get("personalTarget"))
@@ -1110,7 +1110,7 @@ def run_baseline_init(S, body):
         "ok": True,
         "markedAnnto": marked_annto,
         "markedHengan": marked_hengan,
-        "message": "切换初始化完成：已标记安得 %d 车、恒安 %d 趟为「已发送」（没有向企微群发任何消息）" % (marked_annto, marked_hengan),
+        "message": "首次接管完成：已标记安得 %d 车、恒安 %d 趟为「已发送」（没有向企微群发任何消息）" % (marked_annto, marked_hengan),
     }
 
 
@@ -1285,7 +1285,7 @@ def set_driver_plate(S, body):
     plate, source = S.resolve_real_plate(st, [r for r in rows if not r.get("_pendingOnly")] or rows)
     message = "%s的固定车牌已改为 %s。" % (driver, rec["plate"])
     if source == S.PLATE_SOURCES[0] and plate != rec["plate"]:
-        message += "这一车有装货识别 %s，抬头仍用它；没有识别时才用固定车牌。" % plate
+        message += "这一车有拍照识别 %s，群消息仍用它；没有识别时才用固定车牌。" % plate
     return 200, {"ok": True, "plate": plate, "source": source, "fixedPlate": rec["plate"], "message": message}
 
 

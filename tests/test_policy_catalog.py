@@ -83,19 +83,26 @@ class RealPlate(TF.Workspace):
         history = {"fetchedAt": "", "counts": {}, "pending": []}
         with mock.patch.object(S, "_build_plate_history", return_value=history):
             st = self.state()
-            self.assertEqual(self.resolve(st), ("皖N00002", "最大体积"))
+            self.assertEqual(self.resolve(st), ("皖N00002", "最大一单"))
         history["counts"] = {QS: {"甲": {"皖N00003": 5, "皖N00001": 2}}}
         with mock.patch.object(S, "_build_plate_history", return_value=history):
             st = self.state()
-            self.assertEqual(self.resolve(st), ("皖N00003", "30 天最多"))
+            self.assertEqual(self.resolve(st), ("皖N00003", "近30天常用"))
             S.driver_fix_set(QS, "甲", "皖N00004")
-            self.assertEqual(self.resolve(st), ("皖N00004", "已固定车号"))
-            self.assertEqual(self.resolve(self.state(ocr="皖N00005")), ("皖N00005", "装货识别"))
+            self.assertEqual(self.resolve(st), ("皖N00004", "固定车牌"))
+            self.assertEqual(self.resolve(self.state(ocr="皖N00005")), ("皖N00005", "拍照识别"))
+
+    def test_old_source_names_in_saved_results_are_shown_in_new_words(self):
+        """v4.9 存下的页面缓存带着旧叫法，不重新获取也要显示成新叫法。"""
+        for old, new in zip(("装货识别", "已固定车号", "30 天最多", "最大体积"), S.PLATE_SOURCES):
+            st = self.state()
+            st["summaryRows"][0].update(_historyPlate="皖N00003", _historySource=old)
+            self.assertEqual(self.resolve(st), ("皖N00003", new))
 
     def test_calibrated_plate_takes_effect_at_once(self):
         st = self.state()
         code, body = W.handle_post(S, "driver-plate", {"site": QS, "driver": "甲", "plate": " 皖n·88888 "})
-        self.assertEqual((code, body["plate"], body["source"]), (200, "皖N88888", "已固定车号"))
+        self.assertEqual((code, body["plate"], body["source"]), (200, "皖N88888", "固定车牌"))
         self.assertIn("皖N88888", S.build_manual_send_units(st, st["summaryRows"])[0]["msg"])
         unit, = W.build_overview(S)["units"]["annto"]
         self.assertEqual((unit["plate"], unit["fixedPlate"]), ("皖N88888", "皖N88888"))
@@ -107,8 +114,9 @@ class RealPlate(TF.Workspace):
     def test_calibration_keeps_loading_scan_first_and_says_so(self):
         self.state(ocr="皖N00005")
         code, body = W.handle_post(S, "driver-plate", {"site": QS, "driver": "甲", "plate": "皖N88888"})
-        self.assertEqual((code, body["plate"], body["source"]), (200, "皖N00005", "装货识别"))
-        self.assertIn("装货识别 皖N00005", body["message"])
+        self.assertEqual((code, body["plate"], body["source"]), (200, "皖N00005", "拍照识别"))
+        self.assertIn("拍照识别 皖N00005", body["message"])
+        self.assertNotIn("装货识别", body["message"])
 
     def test_bad_calibration_is_refused(self):
         self.state()

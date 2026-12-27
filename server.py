@@ -2388,12 +2388,15 @@ def _pick_driver_history_plate(site, drv, prefer_plates=None, cands=None):
     return best
 
 
-PLATE_SOURCES = ("装货识别", "已固定车号", "30 天最多", "最大体积")
+PLATE_SOURCES = ("拍照识别", "固定车牌", "近30天常用", "最大一单")
+PLATE_FROM_ORDER = "平台登记"      # 普通中心没有拍照识别结果时，用平台订单上登记的车牌
+# v4.9 及以前存进页面缓存的旧叫法，读出来时换成新叫法，不必重新获取
+_OLD_PLATE_SOURCES = dict(zip(("装货识别", "已固定车号", "30 天最多", "最大体积"), PLATE_SOURCES))
 
 
 def resolve_real_plate(state, pool_rows):
     """以司机为固定值确定真实车牌，返回 (车牌, 来源)。来源依次是 PLATE_SOURCES 里的四级：
-    ① 装货时识别的真实车牌（ocrVehicleCard，同组多张 CP 取出现次数最多的）；
+    ① 装货时拍照识别的真实车牌（ocrVehicleCard，同组多张 CP 取出现次数最多的）；
     ② 该司机已固定的车号（发群时锁定，或在页面上人工校准，见 driver_plate_fix.json）；
     ③ 该司机过去 30 天匹配次数最多的车号（即使当前订单已被上游改挂成别的车牌）；
     ④ 都没有时，取本批出现过的车牌里单张 CP 体积最大的。"""
@@ -2415,6 +2418,7 @@ def resolve_real_plate(state, pool_rows):
     if site and drv:
         if "_historyPlate" in rows[0]:
             top, source = rows[0]["_historyPlate"], rows[0].get("_historySource") or PLATE_SOURCES[2]
+            source = _OLD_PLATE_SOURCES.get(source, source)
         else:
             top = _pick_driver_history_plate(site, drv, prefer_plates=list(cands.keys()), cands=cands)
             source = PLATE_SOURCES[2]

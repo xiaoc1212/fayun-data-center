@@ -13,7 +13,7 @@ GATE = "%02d:%02d" % H.PUSH_GATE_TIME
 CUTOFF = "%02d:%02d" % H.PUSH_CUTOFF_TIME
 LABELS = {
     "corrupt": "记录异常", "stale": "数据过期", "uncertain": "结果不明", "sent": "已发送", "pending": "未发车",
-    "unverified": "齐套未核实", "held": "未齐套", "mixed": "含已发旧单", "repost": "待补发", "ready": "可发",
+    "unverified": "齐套未核实", "held": "未齐套", "mixed": "新旧单混装", "repost": "待补发", "ready": "可发",
     "before14": "等 " + GATE, "expired": "当日不发", "wait22": "等 " + CUTOFF, "departure": "等发车",
 }
 
@@ -124,7 +124,7 @@ class _Annto:
         elif u["kind"] == "pending" or not rows:
             code, reason = "pending", "%s，只可导出" % ("、".join(u["statuses"]) or "还没发车")
         elif any(r.get("_unverified") for r in unsent):
-            code, reason, ack = "unverified", "回查失败，齐套未核实，等下一轮", "early"
+            code, reason, ack = "unverified", "没查到结果，齐套未核实，等下一轮", "early"
         elif any(r.get("_held") for r in unsent):
             code, ack = "held", "early"
             reason = "差 %s%s" % (pending[0].replace("（", " ").replace("）", ""), " 等 %d 张" % len(pending) if len(pending) > 1 else "") \
@@ -156,7 +156,7 @@ class _Annto:
         u["readyCount"] = sum(1 for x in joined if x["ready"])
         u["totalCount"] = len(joined) + len(missing)
         if u["code"] == "unverified":
-            return _check(rule, "warn", "整车齐套", "回查接口失败，暂无法核实是否齐套")
+            return _check(rule, "warn", "整车齐套", "没查到结果，暂时没法核实是否齐套")
         if u["pendingList"]:
             return _check(rule, "no", "整车齐套", "还差 %s" % _join(u["pendingList"]))
         if u["code"] == "pending":
@@ -184,7 +184,8 @@ class _Annto:
     def car(self, row):
         u = self.base("car", "annto::" + row["_key"], [row], self.cp_lines([row]))
         u.update(page="normal", plate=self.S.clean(row.get("_ocrPlate")) or self.S.clean(row.get("车牌号")),
-                 transitPlate=self.S.clean(row.get("车牌号")))
+                 transitPlate=self.S.clean(row.get("车牌号")),
+                 plateSource=self.S.PLATE_SOURCES[0] if self.S.clean(row.get("_ocrPlate")) else self.S.PLATE_FROM_ORDER)
         self.judge(u, [row])
         checks = [self.readiness(u, "annto-ready")]
         if row.get("_repost"):
@@ -195,7 +196,8 @@ class _Annto:
 
     def undeparted(self, row):
         u = self.base("pending", "annto::" + row["_key"], [row], self.cp_lines([row], counted=True))
-        u.update(page="normal", plate=self.S.clean(row.get("车牌号")), transitPlate=self.S.clean(row.get("车牌号")))
+        u.update(page="normal", plate=self.S.clean(row.get("车牌号")), transitPlate=self.S.clean(row.get("车牌号")),
+                 plateSource=self.S.PLATE_FROM_ORDER)
         self.judge(u, [row])
         u["checks"], u["hasSent"] = [self.readiness(u, "annto-ready")], False
         return u
@@ -295,13 +297,13 @@ def hengan_unit(S, r, item, corrupt, now=None):
         code = "departure"
         reason = "%s，未离场" % (r.get("_logiState") or "未发车")
         if clock >= "%s %s" % (anchor, last_slot):
-            manual = "已过 %s 仍未发车，发车后自动推送不会再发，请人工发" % last_slot
+            manual = "已过 %s 仍未发车，发车后自动推送不会再发，要人工发" % last_slot
     else:
         code, reason = "ready", "发车 %d / %d 单" % (len(departed), len(orders))
         if anchor < today:
-            manual = "自动推送只查当天，%s 的车请人工发" % anchor[5:]
+            manual = "自动推送只查当天，%s 的车要人工发" % anchor[5:]
         elif dep_last[:16] >= "%s %s" % (anchor, last_slot):
-            manual = "%s 后才发车，自动推送不会再发，请人工发" % last_slot
+            manual = "%s 后才发车，自动推送不会再发，要人工发" % last_slot
     chat, group, warn = S.route_resolve("hengan", clean(r.get("服务平台")))
     customers = r.get("_customers") or []
     unit = {
@@ -315,7 +317,7 @@ def hengan_unit(S, r, item, corrupt, now=None):
         "warehouses": list(r.get("_whNames") or []),
         "qty": r.get("台数") or 0, "volume": r.get("体积") or 0, "gross": r.get("毛重") or 0,
         "openQty": r.get("开单台数"), "openVolume": r.get("开单体积"),
-        "amount": "全部实装" if orders and len(real) == len(orders) else "部分实装" if real else "暂用开单量",
+        "amount": "全部实装" if orders and len(real) == len(orders) else "部分实装" if real else "暂用开单",
         "orderNos": [clean(o.get("no")) for o in orders], "statuses": [clean(r.get("_logiState")) or "未知"],
         "lines": [{"cp": clean(o.get("no")), "status": clean(o.get("logi")), "time": clean(o.get("dep")),
                    "qty": o.get("qty") or 0, "volume": o.get("vol") or 0, "realVolume": o.get("realVol"),
@@ -337,9 +339,9 @@ def hengan_unit(S, r, item, corrupt, now=None):
         _check("", "no" if code == "sent" else "warn" if code == "uncertain" else "ok", "发送去重",
                "%s 已发到%s" % (_md(unit["sentAt"]), unit["group"]["name"]) if code == "sent"
                else reason if code == "uncertain" else "这趟未发过"),
-        _check("hg-real", "ok" if unit["amount"] == "全部实装" else "warn", "数量口径",
-               {"全部实装": "订单员均已回填实装量", "部分实装": "%d / %d 单已回填实装量，其余暂用开单量" % (len(real), len(orders)),
-                "暂用开单量": "尚未回填实装量，暂用开单量"}[unit["amount"]]),
+        _check("hg-real", "ok" if unit["amount"] == "全部实装" else "warn", "数量依据",
+               {"全部实装": "订单员均已回填实装量", "部分实装": "%d / %d 单已回填实装量，其余暂用开单" % (len(real), len(orders)),
+                "暂用开单": "尚未回填实装量，暂用开单"}[unit["amount"]]),
     ]
     if manual:
         checks.append(_check("hg-manual", "warn", "要人工发", manual))

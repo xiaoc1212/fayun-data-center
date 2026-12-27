@@ -138,7 +138,7 @@ class RealCheck(unittest.TestCase):
         from openpyxl import load_workbook
         result, = os.listdir(os.path.join(self.work, "结果"))
         wb = load_workbook(os.path.join(self.work, "结果", result, "逐车比对表.xlsx"))
-        self.assertEqual(wb.sheetnames, ["汇总", "安得逐车", "清水混单推演", "装货识别", "恒安逐趟"])
+        self.assertEqual(wb.sheetnames, ["汇总", "安得逐车", "清水混单推演", "拍照识别", "恒安逐趟"])
         self.assertLessEqual({r[0] for r in wb["安得逐车"].iter_rows(min_row=3, values_only=True)}, {"一致", "都扣住"})
         self.assertEqual({r[0] for r in wb["恒安逐趟"].iter_rows(min_row=3, values_only=True)}, {"一致"})
         self.assertIn("芜湖基地：没有取成", "\n".join(str(r[0]) for r in wb["汇总"].values))
@@ -231,7 +231,7 @@ class Report(unittest.TestCase):
                 order("Q3", "丙", self.NOW, "2030-01-09 08:00:00", ocr="N123"), order("Q4", "丁", self.NOW, "2030-01-09 08:00:00", ocr="皖N88888"),
                 order("Q5", "戊", self.NOW, "")]
         got = {r[1]: r[6] for r in C.plate_quality(rows, "2029-12-11")}
-        self.assertEqual(got, {"Q1": "", "Q2": "没有识别", "Q3": "格式不像车牌", "Q4": "和在途车牌、30 天最多都不同"})
+        self.assertEqual(got, {"Q1": "", "Q2": "没有识别", "Q3": "格式不像车牌", "Q4": "和在途车牌、近30天常用都不同"})
 
 
 if __name__ == "__main__":

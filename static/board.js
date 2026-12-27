@@ -1,12 +1,12 @@
-/* 安得、恒安两页共用的骨架：① 获取数据、本页规则、② 筛选结果、③ 使用、表格与右侧详情。
-   各页只提供自己的规则、筛选项和表格列（page_annto.js / page_hengan.js），业务结论全部来自后端的 units。 */
+/* 安得、恒安两页共用的骨架：① 获取数据、本页规则、② 筛选查看、③ 使用、表格与右侧详情。
+   表格的列、顺序和宽度只有一套（VM.COLS），各页只填每列写什么（page_annto.js / page_hengan.js），业务结论全部来自后端的 units。 */
 window.Board = function (C) {
   "use strict";
   var S = C.S, VM = window.VM, esc = C.esc, num = C.num, specs = {};
-  var EMPTY = { fold: {} };
 
-  // 宽到能并排放表格和详情；与 workbench.css 里的分栏断点一致
-  var WIDE = window.matchMedia("(min-width:1240px)");
+  // 窗口够宽，完整的列和右侧详情放得下，才默认打开第一车；再窄就先看完整表格，点行再开。
+  // 详情并排还是浮在右侧由 workbench.css 的 1360 断点决定。
+  var WIDE = window.matchMedia("(min-width:1840px)");
   WIDE.addEventListener("change", function () { if (has(S.view)) C.render(); });
 
   function store(key, value) {
@@ -18,7 +18,7 @@ window.Board = function (C) {
   function stateOf(p) {
     var spec = specs[p], s = S.board[p];
     if (!s) {
-      s = S.board[p] = { tab: spec.tabs[0].key, view: {}, pick: {}, q: {}, src: {}, fold: {}, only: false,
+      s = S.board[p] = { tab: spec.tabs[0].key, pick: {}, q: {}, src: {}, fold: {}, only: false,
         rules: store("console.rules." + p) !== false };
       spec.sources().forEach(function (x) { s.src[x.key] = true; });
     }
@@ -64,52 +64,59 @@ window.Board = function (C) {
   function tag(u) { return '<span class="vd ' + u.code + '">' + esc(u.label) + "</span>"; }
   function pick(u) {
     var name = [u.driver, u.plate].filter(Boolean).join(" ") || u.orderNos[0] || "这一行";
-    return '<td class="pickcell"><label><input type="checkbox" data-c="unit" data-v="' + esc(u.id) + '" aria-label="选择 ' + esc(name) + '"'
+    return '<td class="pickcell c-pick"><label><input type="checkbox" data-c="unit" data-v="' + esc(u.id) + '" aria-label="选择 ' + esc(name) + '"'
       + (S.sel[u.id] ? " checked" : "") + (u.canExport ? "" : " disabled") + "></label></td>";
   }
   function row(u, cells, more) {
     return '<tr data-row="' + esc(u.id) + '" class="' + (S.open === u.id ? "open " : "") + (S.sel[u.id] ? "on " : "") + (more || "") + '">' + cells + "</tr>";
   }
-  function cell(top, sub, cls) {
-    return "<td" + (cls ? ' class="' + cls + '"' : "") + "><div>" + top + "</div>" + (sub ? '<div class="s">' + sub + "</div>" : "") + "</td>";
-  }
-  // 缺哪几张单在右侧详情里写全，表格里只写张数，避免长单号在窄列里折行
-  function brief(u) {
-    if (u.manual && u.code === "ready") return "请人工发";
-    if (u.code !== "held" || !(u.pendingList || []).length) return u.reason;
-    var st = u.pendingList.map(function (x) { return (/（(.+)）/.exec(x) || [])[1]; }).filter(function (x, i, a) { return x && a.indexOf(x) === i; });
-    return "差 " + u.pendingList.length + " 张" + (st.length ? "：" + st.join("、") : "");
-  }
-  function verdict(u) {
-    var extra = (S.drafts[u.id] ? '<span class="mini">已改</span>' : "")
-      + (S.moved[u.id] ? '<span class="mini red">已确认</span>' : "")
-      + (u.hasSent ? '<span class="mini red">含已发旧单</span>' : "")
-      + (u.partial ? '<span class="mini warn">部分发车</span>' : "")
-      + (u.manual && u.code !== "ready" ? '<span class="mini warn">需人工发</span>' : "");
-    return cell(tag(u) + extra, '<span class="' + (u.hasSent ? "bad-t b7" : u.manual ? "warn-t b7" : "") + '">'
-      + esc(brief(u)) + "</span>");
-  }
-  function statusBadges(list) {
-    var arr = (list || []).filter(Boolean);
-    return arr.length ? '<div class="st-list">' + arr.map(function (x) { return C.docBadge(x === "30" ? "未发车(30)" : x); }).join("") + "</div>" : "";
-  }
-  // cols: [标题, 宽度(px，空为自动), 是否数字]
-  function table(cols, body, opt) {
-    opt = opt || {};
-    return '<table class="t bt ' + (opt.cls || "") + '"><colgroup>' + cols.map(function (c) {
-      return c[1] ? '<col style="width:' + c[1] + 'px">' : '<col class="auto">';
-    }).join("") + "</colgroup><thead><tr>" + cols.map(function (c, i) {
-      return '<th scope="col"' + (c[2] ? ' class="n"' : i === 0 ? ' class="pickcell"' : "") + ">" + c[0] + "</th>";
-    }).join("") + "</tr></thead><tbody>" + body + "</tbody></table>";
+  function el(text) { return '<span class="el" title="' + esc(text) + '">' + esc(text) + "</span>"; }
+  function mini(text, cls) { return text ? '<span class="mini ' + (cls || "") + '">' + esc(text) + "</span>" : ""; }
+  // 一格最多两行：第二行只放同一件事的补充，两件不同的事要分列
+  function two(top, sub) { return "<div>" + top + "</div>" + (sub ? '<div class="s">' + sub + "</div>" : ""); }
+  var TAG_CLS = {};
+  TAG_CLS[VM.TAGS.old] = "red"; TAG_CLS[VM.TAGS.edited] = ""; TAG_CLS[VM.TAGS.nomatch] = "warn";
+  TAG_CLS[VM.TAGS.manual] = TAG_CLS[VM.TAGS.partial] = TAG_CLS[VM.TAGS.transit] = "warn";
+  function tags(u) { return VM.tagsOf(u, !!S.drafts[u.id]); }
+
+  /* 主表。o.name 给依据、单位、单号三列起名，o.cap 改表头小字，o.rule 把本页规则的编号标到列头上；
+     o.cells(u) 填主行，o.sub(行, u) 填展开的明细，键名都是 VM.COLS 的 key，所以明细和主行一定对齐。 */
+  function table(rows, o) {
+    var fold = foldOf(S.view), body = VM.COLS.slice(1);
+    var cls = function (c) { return "c-" + c.key + (c.num ? " n" : ""); };
+    var head = VM.COLS.map(function (c) {
+      var cap = o.cap[c.key] == null ? c.cap : o.cap[c.key], no = o.rule[c.key];
+      return '<th scope="col" class="' + (c.key === "pick" ? "pickcell " : "") + cls(c) + (c.own ? " own" : "") + '"' + (c.width ? ' style="--w:' + c.width + 'px"' : "") + ">"
+        + (c.key === "pick" ? pageBox(rows) : (no ? '<em title="对应上面规则 ' + no + '">' + no + "</em>" : "") + esc(o.name[c.key] || c.name) + (cap ? "<small>" + esc(cap) + "</small>" : "")) + "</th>";
+    }).join("");
+    var tds = function (x) { return body.map(function (c) { return '<td class="' + cls(c) + '">' + (x[c.key] == null ? "" : x[c.key]) + "</td>"; }).join(""); };
+    return '<table class="t bt"><thead><tr>' + head + "</tr></thead><tbody>" + rows.map(function (u) {
+      var x = o.cells(u), n = u.lines.length, open = n > 1 && VM.unfolded(u, fold), group = (u.group && u.group.name) || "";
+      var count = "<b>" + (u.code === "unverified" ? "?" : u.readyCount) + "/" + u.totalCount + "</b>";
+      if (n > 1) count = '<button class="lk nw" data-a="foldOne" data-v="' + esc(u.id) + '" aria-expanded="' + open + '" aria-label="' + (open ? "收起" : "展开") + " " + n + ' 张明细">' + count + (open ? " ▴" : " ▾") + "</button>";
+      var marks = tags(u).filter(function (t) { return t !== VM.TAGS.nomatch; }).map(function (t) { return mini(t, TAG_CLS[t]); }).join("")
+        + (S.moved[u.id] ? mini("已确认", "red") : "");
+      var why = VM.brief(u);
+      x.code = two(tag(u) + '<span class="only-s">' + count + "</span>", marks ? '<div class="marks">' + marks + "</div>" : (why ? '<span title="' + esc(u.reason || why) + '">' + esc(why) + "</span>" : ""));
+      x.status = u.statuses.map(function (z) { return "<div>" + C.docBadge(VM.statusText(z)) + "</div>"; }).join("");
+      x.whole = count;
+      x.from = two(el(u.site || "未知"), '<span class="el only-m" title="' + esc([u.account, group].filter(Boolean).join(" · ")) + '">' + mini(u.account, "acc") + esc(group) + "</span>");
+      x.account = esc(u.account || u.site || "-");      // 恒安一个基地就是一个账号
+      x.group = el(group || "-");
+      x.no = u.orderNos.slice(0, u.orderNos.length > 2 ? 1 : 2).map(function (z) { return '<div class="nw">' + esc(z) + "</div>"; }).join("")
+        + (u.orderNos.length > 2 ? '<div class="s">另 ' + (u.orderNos.length - 1) + " 张</div>" : "");
+      return row(u, pick(u) + tds(x), (u.kind === "pending" ? "dim" : "") + (u.hasSent ? " old" : "") + (u.partial ? " part" : "")) + (open ? u.lines.map(function (d) {
+        var y = o.sub(d, u);
+        y.status = C.docBadge(VM.statusText(d.status));
+        y.no = '<span class="nw">' + esc(d.cp) + "</span>";
+        return '<tr data-row="' + esc(u.id) + '" class="sub-row' + (S.open === u.id ? " open" : "") + '"><td class="pickcell c-pick"></td>' + tds(y) + "</tr>";
+      }).join("") : "");
+    }).join("") + "</tbody></table>";
   }
   function pageBox(rows) {
     var able = rows.filter(function (u) { return u.canExport; });
     return '<label><input type="checkbox" data-c="unitPage" aria-label="全选本页"'
       + (able.length && able.every(function (u) { return S.sel[u.id]; }) ? " checked" : "") + (able.length ? "" : " disabled") + "></label>";
-  }
-  function orders(list) {
-    return list.slice(0, 2).map(function (x) { return '<div class="nw">' + esc(x) + "</div>"; }).join("")
-      + (list.length > 2 ? '<div class="s">另 ' + (list.length - 2) + " 张</div>" : "");
   }
 
   // ---------- ① 获取数据 ----------
@@ -138,9 +145,9 @@ window.Board = function (C) {
   }
 
   // ---------- 本页规则 ----------
-  function ruleCard(r, i, count) {
-    return '<div class="rule"><b>' + (i ? "<em>" + i + "</em>" : "") + esc(r.title) + '</b><span title="' + esc(r.why) + '"><i>'
-      + esc(r.scope) + "。</i>" + esc(r.short) + (count || "") + "</span></div>";
+  function ruleCard(r, i, count, hideScope) {
+    return '<div class="rule"><b>' + (i ? "<em>" + i + "</em>" : "") + esc(r.title) + '</b><span title="' + esc(r.why) + '">'
+      + (hideScope ? "" : "<i>" + esc(r.scope) + "。</i>") + esc(r.short) + (count || "") + "</span></div>";
   }
   function countLink(tab, group, values, text) {
     return ' <button class="lk" data-a="ruleSee" data-v="' + esc(JSON.stringify([tab, group, values])) + '">' + esc(text) + "</button>";
@@ -154,30 +161,35 @@ window.Board = function (C) {
   }
 
   // ---------- ② 筛选查看 ----------
-  function renderFacetRows(list) {
-    return list.map(function (g) {
-      return '<div class="g' + (g.alert ? " alert-g" : "") + '" role="group" aria-label="' + esc(g.label) + '"><span class="lbl">' + esc(g.label) + '</span><div class="opts">' + g.options.map(function (o) {
-        if (o.fixed) {
-          return '<label class="chip on fixed" title="' + esc(g.fixedTip || "本页固定选项") + '"><input type="checkbox" checked disabled>' + esc(o.value) + "<i>" + o.count + "</i></label>";
-        }
-        return '<label class="chip' + (o.on ? " on" : "") + (o.count || o.on ? "" : " zero") + '"><input type="checkbox" data-c="facet" data-g="' + esc(g.key)
-          + '" data-v="' + esc(o.value) + '"' + (o.on ? " checked" : "") + ">" + esc(o.value) + "<i>" + o.count + "</i></label>";
-      }).join("") + (g.fixed && g.fixedTip ? '<span class="s fixed-note">' + esc(g.fixedTip) + "</span>" : "") + "</div></div>";
-    }).join("");
+  function facetGroup(g) {
+    return '<div class="g' + (g.alert ? " alert-g" : "") + '" role="group" aria-label="' + esc(g.label) + '"><span class="lbl">' + esc(g.label) + '</span><div class="opts">' + g.options.map(function (o) {
+      if (o.fixed) {
+        return '<label class="chip on fixed" title="' + esc(g.fixedTip || "本页固定选项") + '"><input type="checkbox" checked disabled>' + esc(o.value) + "<i>" + o.count + "</i></label>";
+      }
+      return '<label class="chip' + (o.on ? " on" : "") + (o.count || o.on ? "" : " zero") + '"><input type="checkbox" data-c="facet" data-g="' + esc(g.key)
+        + '" data-v="' + esc(o.value) + '"' + (o.on ? " checked" : "") + ">" + esc(o.value) + "<i>" + o.count + "</i></label>";
+    }).join("") + "</div></div>";
   }
+  // 固定三行：开头是「能不能发 / 发货地 / 目标群」，补充项跟在同一行后面；放不下才整组折到下一行
   function filterBand(spec, s) {
     var tab = s.tab, picked = s.pick[tab] || {}, groups = VM.facets(pageUnits(spec.platform, tab), spec.groups(tab), picked, s.q[tab]);
-    var primary = groups.filter(function (g) { return !g.more; });
-    var secondary = groups.filter(function (g) { return g.more && g.options.length; });
     return '<section class="band look"><div class="row"><h2>② 筛选查看<small>仅改表格显示，不联网，不影响齐套判断、分群规则和发群</small></h2><span class="grow"></span>'
       + '<input id="bq" class="in" type="search" data-f="bq" aria-label="在结果中搜索" placeholder="' + esc(spec.searchHint) + '" value="' + esc(s.q[tab] || "")
-      + '" title="可以一次粘贴多个单号"><button class="sb" data-a="clearPick">清除筛选</button></div>'
-      + '<div class="fg-cols' + (secondary.length ? "" : " one") + '"><div class="fg">' + renderFacetRows(primary) + "</div>"
-      + (secondary.length ? '<div class="fg fg-side">' + renderFacetRows(secondary) + "</div>" : "")
-      + "</div></section>";
+      + '" title="可以一次粘贴多个单号"><button class="sb" data-a="clearPick">清除筛选</button></div><div class="fl3">' + [1, 2, 3].map(function (n) {
+        return '<div class="fl">' + groups.filter(function (g) { return g.line === n && g.options.length; }).map(facetGroup).join("") + "</div>";
+      }).join("") + "</div></section>";
   }
 
   // ---------- ③ 使用 ----------
+  function foldBtn(s) {
+    var open = foldOf(S.view, s.tab).all === true;
+    return '<button class="sb" data-a="foldAll" data-v="' + (open ? "close" : "open") + '">' + (open ? "收起全部明细" : "展开全部明细") + "</button>";
+  }
+  function totals(spec, s, list, picked) {
+    var all = pageUnits(spec.platform, s.tab).length, t = spec.tabs.find(function (x) { return x.key === s.tab; }), b = function (v) { return "<b>" + v + "</b>"; };
+    return '<span class="s tot' + (picked ? " sel" : "") + '">' + (list.length === all ? "共 " + b(all) : "筛出 " + b(list.length) + " / " + all) + " " + t.unit + "　" + b(num(VM.sum(list, "qty"), 0)) + (spec.platform === "hengan" ? " 件" : " 台")
+      + "　" + b(num(VM.sum(list, "volume"), 4)) + " 方　" + b(num(VM.sum(list, "gross"), 3)) + " 吨</span>";
+  }
   function useBar(spec, s, list) {
     var p = spec.platform, b = bag(p), n = b.usable.length, many = spec.tabs.length > 1, tabs = {};
     spec.tabs.forEach(function (t) { tabs[t.key] = t; });
@@ -190,7 +202,8 @@ window.Board = function (C) {
       + '</span><button class="sb" data-a="pickUnits" data-v="ready">选可发</button><button class="sb" data-a="pickUnits" data-v="all">全选当前</button>'
       + '<button class="sb" data-a="pickUnits" data-v="none"' + (Object.keys(S.sel).length ? "" : " disabled") + ">全部取消</button>"
       + (many ? '<label class="ck s"><input type="checkbox" data-c="only"' + (s.only ? " checked" : "") + ">仅操作当前分页</label>" : "")
-      + '<span class="grow"></span>' + (S.lastExport[p] ? '<button class="lk" data-a="file" data-v="' + esc(S.lastExport[p]) + '">打开刚导出的</button>' : "")
+      + foldBtn(s) + (s.shut && WIDE.matches && list.length ? '<button class="sb" data-a="showPane">显示详情</button>' : "")
+      + '<span class="grow"></span>' + totals(spec, s, list, n) + (S.lastExport[p] ? '<button class="lk" data-a="file" data-v="' + esc(S.lastExport[p]) + '">打开刚导出的</button>' : "")
       + '<button class="b2 big" data-a="exportUnits"' + (!targets.length || busy ? " disabled" : "") + ">" + (S.busy.exporting ? "导出中…"
         : "导出 Excel · " + (n ? "已选 " + n : "当前 " + targets.length)) + "</button>"
       + '<button class="b3 big" data-a="previewUnits"' + (!b.send.length || busy || S.busy.preview ? " disabled" : "") + ">群发预览 · " + b.send.length + " 条</button></div>";
@@ -211,7 +224,7 @@ window.Board = function (C) {
     if (S.moved[u.id]) return ["已人工确认，会进入群发预览，发送前还会再核对一次。", b("unconfirm", "撤销确认")];
     if (u.code === "uncertain") return ["上次发送时企业微信没有回应。请先到群里看有没有收到。", b("unitGot", "群里有，记为已发") + b("unitNotGot", "群里没有，允许重发")];
     if (u.code === "held") return ["当前未齐套：" + esc((u.pendingList || []).join("、") || u.reason) + "。", b("confirmUnit", "我已核对，提前发这一车", "danger")];
-    if (u.code === "unverified") return ["回查接口失败，齐套未核实，自动推送已先扣住，等下一轮再查。", b("confirmUnit", "我已核实齐套，允许发送", "danger")];
+    if (u.code === "unverified") return ["没查到结果，齐套未核实，自动推送先不发，等下一轮再查。", b("confirmUnit", "我已核实齐套，允许发送", "danger")];
     if (u.code === "mixed") return ["混有发过的旧单，自动推送已拦下。是同一车货就整车再发；如果是下一趟，先在下面把旧单内容删掉再发。", b("confirmUnit", "我已核对，允许发送", "danger")];
     if (u.code === "sent") return [esc((u.reason || "") + " 已发到" + u.group.name) + "。", u.canSend ? b("confirmUnit", "要重发这一车", "danger") : ""];
     if (u.manual) return [esc(u.manual) + "。", ""];
@@ -243,36 +256,28 @@ window.Board = function (C) {
   }
 
   // ---------- 整页 ----------
-  function currentView(spec, s) {
-    var views = spec.views[s.tab] || [];
-    return s.view[s.tab] || (views[0] && views[0][0]) || "car";
-  }
   function render(p) {
     var spec = specs[p], s = stateOf(p), data = S[p];
     if (!data) return C.wait();
-    var list = visible(p, s.tab), all = pageUnits(p, s.tab), view = currentView(spec, s), views = spec.views[s.tab] || [];
+    var list = visible(p, s.tab), all = pageUnits(p, s.tab);
     var h = '<div class="bd ' + s.tab + '"><header class="head"><div class="ttl"><h1>' + esc(spec.title) + '</h1><span class="s">' + esc(C.whenText(C.metaOf(p))) + "</span></div>"
       + '<div class="row"><a class="sb" href="' + spec.url + '" target="_blank" rel="noopener noreferrer">打开平台网站 ↗</a><button class="sb" data-a="dir" data-v="'
       + esc(S.records && S.records.exportDirs[p]) + '">打开导出目录</button></div></header>' + fetchBand(spec, s);
     if (S.ovErr) h += '<div class="strip" role="alert">群发记录读取失败，暂不能预览。' + esc(S.ovErr) + "</div>";
     if (spec.tabs.length > 1) h += '<div class="btabs" role="tablist">' + spec.tabs.map(function (t) {
-      var us = pageUnits(p, t.key), ok = us.filter(function (u) { return u.code === "ready" || u.code === "repost"; }).length, on = us.filter(function (u) { return S.sel[u.id]; }).length;
+      var us = pageUnits(p, t.key), count = function (code) { return us.filter(function (u) { return u.code === code; }).length; }, again = count("repost"), on = us.filter(function (u) { return S.sel[u.id]; }).length;
       return '<button role="tab" class="' + t.key + '" data-a="boardTab" data-v="' + t.key + '" aria-selected="' + (t.key === s.tab) + '">' + t.name
-        + "<small>" + us.length + " " + t.unit + " · 可发 " + ok + (on ? " · 已勾 " + on : "") + "</small></button>";
+        + "<small>" + us.length + " " + t.unit + " · 可发 " + count("ready") + (again ? " · 待补发 " + again : "") + (on ? " · 已勾 " + on : "") + "</small></button>";
     }).join("") + '<span class="s">取一次数，两边各用各的规则，勾选合并计算</span></div>';
     h += rulesBand(spec, s) + filterBand(spec, s) + useBar(spec, s, list);
-    var pg = C.paginate(p + s.tab + view, spec.flat && spec.flat[view] ? spec.flat[view](list) : list);
-    var ids = pg.rows.map(function (x) { return (x.unit || x).id; }).filter(Boolean);
+    var pg = C.paginate(p + s.tab, list);
+    var ids = pg.rows.map(function (u) { return u.id; });
     var next = VM.autoOpen(ids.length ? ids : list.map(function (u) { return u.id; }), S.open, { shut: s.shut, wide: WIDE.matches, auto: S.auto });
     if (next !== S.open) { S.open = next; S.auto = !!next; }
     var opened = !!S.open && list.some(function (u) { return u.id === S.open; });
-    var tools = (views.length > 1 ? C.vseg("boardView", views, view) : "") + (spec.tools ? spec.tools(s, view) : "")
-      + '<span class="grow"></span><span class="s">' + (list.length === all.length ? "共 " : "筛出 ") + "<b>" + list.length + "</b> " + spec.tabs.find(function (t) { return t.key === s.tab; }).unit
-      + (list.length === all.length ? "" : " / 共 " + all.length) + "　" + num(VM.sum(list, "qty"), 0) + (p === "hengan" ? " 件" : " 台") + "　" + num(VM.sum(list, "volume"), 4) + " 方　" + num(VM.sum(list, "gross"), 3) + " 吨</span>"
-      + (s.shut && WIDE.matches && list.length ? '<button class="sb" data-a="showPane">显示详情</button>' : "");
-    h += '<div class="work' + (opened ? " has" : "") + '"><section class="tbl"><div class="row tools">' + tools + "</div>";
+    h += '<div class="work' + (opened ? " has" : "") + '"><section class="tbl">';
     if (!list.length) h += '<p class="blank">' + (data.empty ? "选好日期和" + spec.sourceWord + "，点「" + esc(spec.fetchLabel(sources(p))) + "」开始。" : all.length ? "没有符合筛选条件的车。" : "这个范围没有车。") + "</p>";
-    else h += spec.table(s.tab, view, pg.rows, list) + C.pagerHtml(p + s.tab + view, pg);
+    else h += table(pg.rows, spec.columns(s.tab)) + C.pagerHtml(p + s.tab, pg);
     return h + "</section>" + pane(spec, list) + "</div></div>";
   }
 
@@ -285,19 +290,18 @@ window.Board = function (C) {
     C.render();
   }
   function move(by) {
-    var p = S.view, spec = specs[p], s = stateOf(p), view = currentView(spec, s), list = visible(p, s.tab);
+    var p = S.view, s = stateOf(p), list = visible(p, s.tab);
     var ids = list.map(function (u) { return u.id; }), next = VM.step(ids, S.open, by);
     if (!next || next === S.open) return;
     S.open = next; S.auto = false;
-    var rows = spec.flat && spec.flat[view] ? spec.flat[view](list) : list, at = rows.findIndex(function (x) { return (x.unit || x).id === next; });
-    if (at >= 0 && S.pageSize) S.pg[p + s.tab + view] = Math.floor(at / S.pageSize) + 1;
+    var at = ids.indexOf(next);
+    if (at >= 0 && S.pageSize) S.pg[p + s.tab] = Math.floor(at / S.pageSize) + 1;
     C.render();
     var tr = [].find.call(document.querySelectorAll("tr[data-row]"), function (x) { return x.getAttribute("data-row") === next; });
     if (tr) tr.scrollIntoView({ block: "nearest" });
   }
   var A = {
     boardTab: function (v) { var s = stateOf(S.view); if (s.tab !== v) { s.tab = v; s.shut = false; S.open = ""; C.render(); } },
-    boardView: function (v) { var s = stateOf(S.view); s.view[s.tab] = v; C.render(); },
     rulesFold: function (v) { var s = stateOf(v); s.rules = !s.rules; store("console.rules." + v, s.rules); C.render(); },
     ruleSee: function (v) {
       var x = JSON.parse(v), s = stateOf(S.view), pick = {};
@@ -404,5 +408,5 @@ window.Board = function (C) {
 
   return { register: register, has: has, render: render, actions: A, change: change, field: field, clickRow: clickRow, key: key, updated: updated,
     units: units, find: find, sources: sources, stateOf: stateOf, foldOf: foldOf, selectDefaults: selectDefaults, textOf: textOf, policy: policy,
-    ui: { tag: tag, pick: pick, row: row, cell: cell, verdict: verdict, statusBadges: statusBadges, table: table, pageBox: pageBox, orders: orders, ruleCard: ruleCard, countLink: countLink } };
+    ui: { two: two, el: el, mini: mini, tags: tags, ruleCard: ruleCard, countLink: countLink } };
 };

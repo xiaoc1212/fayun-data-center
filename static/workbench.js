@@ -431,7 +431,7 @@
     [].forEach.call(document.querySelectorAll(".nv"), function (b) {
       if (b.getAttribute("data-v") === cur) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
     });
-    var TITLES = { groups: "分群与模拟", tasks: "自动任务", records: "操作记录", accounts: "账号管理", alias: "仓库简称", policy: "业务规则", bot: "机器人与口令", init: "切换初始化", data: "备份与迁移" };
+    var TITLES = { groups: "分群与模拟", tasks: "自动任务", records: "操作记录", accounts: "账号管理", alias: "仓库简称", policy: "业务规则", bot: "机器人与口令", init: "首次接管", data: "备份与迁移" };
     document.title = (S.view === "confirm" ? "群发预览" : TITLES[cur] || (SOURCES[cur] && SOURCES[cur].name) || "发运数据中心") + " · 发运数据中心";
     [["annto", "pillAnnto"], ["hengan", "pillHengan"], ["konka", "pillKonka"]].forEach(function (p) {
       var a = accsOf(p[0]);
@@ -510,11 +510,6 @@
   // ---------- 通用片段 ----------
   function seg(a, arr, cur, label) {
     return '<div class="sg">' + (label ? '<span class="sg-lbl">' + esc(label) + '：</span>' : "") + arr.map(function (x) {
-      return '<button data-a="' + a + '" data-v="' + esc(x[0]) + '" aria-pressed="' + (x[0] === cur) + '">' + esc(x[1]) + "</button>";
-    }).join("") + "</div>";
-  }
-  function vseg(a, arr, cur) {
-    return '<div class="vseg" role="tablist">' + arr.map(function (x) {
       return '<button data-a="' + a + '" data-v="' + esc(x[0]) + '" aria-pressed="' + (x[0] === cur) + '">' + esc(x[1]) + "</button>";
     }).join("") + "</div>";
   }
@@ -638,7 +633,7 @@
   }
   function cfCards() { return S.cf.groups.reduce(function (a, g) { return a.concat(g.cards); }, []); }
   function flagOf(c) {
-    return [c.isResend ? "重发" + (c.sentAt ? "，" + mdhm(c.sentAt) + " 发过" : "") : "", c.isHeld ? (c.early ? (c.isUnverified ? "齐套未核实，人工确认发送" : "未齐套，人工提前发") : "含未确认的扣留单，请返回逐车核对") : "", c.isUncertain ? "上次结果不明" : "",
+    return [c.isResend ? "重发" + (c.sentAt ? "，" + mdhm(c.sentAt) + " 发过" : "") : "", c.isHeld ? (c.early ? (c.isUnverified ? "齐套未核实，人工确认发送" : "未齐套，人工提前发") : "含未确认的未齐套单，请返回逐车核对") : "", c.isUncertain ? "上次结果不明" : "",
       c.extra ? "带上了没勾选的 " + c.extra + " 张单" : ""].filter(Boolean).join("；");
   }
   function cantSend() {
@@ -852,25 +847,6 @@
     })) + pagerHtml(p,pg);
   }
 
-  // 先按可见车次筛订单构成，再按客户归并。禁止过滤全基地预汇总值。
-  function customerTotals(comp) {
-    var groups = new Map();
-    comp.forEach(function (r) {
-      var k = r["构成"], g = groups.get(k);
-      if (!g) {
-        g = { "客户":k, bases:new Set(), trips:new Set(), plates:new Set(), "最近发车":"" };
-        groups.set(k,g);
-      }
-      g.bases.add(r["服务平台"]); g.trips.add(r._tripKey); g.plates.add(r["车牌号"]);
-      ["台数","方数","毛重","开单台数","开单方数","开单毛重"].forEach(function (f) { g[f] = (g[f] || 0) + Number(r[f] || 0); });
-      if (r["日期"] > g["最近发车"]) g["最近发车"] = r["日期"];
-      if (r._hasReal) g._hasReal = true;
-    });
-    return Array.from(groups.values()).map(function (g) {
-      g["车次"] = g.trips.size; g["服务平台"] = Array.from(g.bases).join("、"); g["车牌号"] = Array.from(g.plates).join("、");
-      return g;
-    }).sort(function (a,b) { return b["方数"] - a["方数"]; });
-  }
   function vPlatform() {
     var p = "konka", spec = SOURCES[p], st = S[p];
     if (!st) return wait();
@@ -934,7 +910,7 @@
   function vPolicy() { return '<header class="head"><h1>业务规则</h1></header>' + sPolicy(); }
   function vAlias() { return '<header class="head"><h1>仓库简称</h1></header>' + sAlias(); }
   function vBot() { return '<header class="head"><h1>机器人与口令</h1></header>' + sBot(); }
-  function vInit() { return '<header class="head"><h1>切换初始化</h1></header>' + sInit(); }
+  function vInit() { return '<header class="head"><h1>首次接管</h1></header>' + sInit(); }
   function vData() { return '<header class="head"><h1>备份与迁移</h1></header>' + sData(); }
 
   function sAcc() {
@@ -953,10 +929,10 @@
           + (a.remark && a.defaultName && a.remark !== a.defaultName ? ' <span class="s">(' + esc(a.defaultName) + ")</span>" : "")
           + '<div class="s">' + esc(a.scopeText) + '</div></td><td><span class="st ' + s[0] + '">' + esc(s[1]) + "</span></td><td" + (w || a.duplicateOf ? ' class="warn-t"' : "") + ">" + who + esc(cleanDetail)
           + '<div class="s">' + [a.checkedAt ? "上次检测 " + mdhm(a.checkedAt) : "", expireMeta].filter(Boolean).map(esc).join(" · ") + '</div></td><td><div class="row"><button class="b" data-a="login" data-v="' + v + '"' + (w ? " disabled" : "") + ">" + (w ? "等待登录" : a.status === "nologin" || a.status === "expired" ? "登录" : "重新登录")
-          + '</button><button class="b" data-a="loginFresh" data-v="' + v + '"' + (w ? " disabled" : "") + ' title="清空该槽位浏览器登录缓存后打开空白登录页">换号</button>'
+          + '</button><button class="b" data-a="loginFresh" data-v="' + v + '"' + (w ? " disabled" : "") + ' title="清空这个账号的浏览器登录缓存，再打开空白登录页">换号</button>'
           + '<button class="b" data-a="renameAcc" data-v="' + v + '">改备注</button>'
           + '<button class="b" data-a="check" data-v="' + v + '"' + (S.busy.check ? " disabled" : "") + ">检测</button></div></td></tr>";
-      })) + '<p class="s note">每个账号使用独立浏览器目录互不串号；如与同平台其他槽位登录了同一账号会自动拦截。点「换号」只清该槽位缓存，不影响其他 6 个账号。</p></section>';
+      })) + '<p class="s note">每个账号使用独立浏览器目录互不串号；同一平台重复登录同一个账号会自动拦截。点「换号」只清这一个账号的缓存，不影响其他 6 个账号。</p></section>';
   }
 
   // 给接手人查的完整规则清单。内容来自后端 policy_catalog.py，只读
@@ -964,9 +940,9 @@
     if (!S.policy) return wait();
     var pages = [["normal", "安得 · 普通中心"], ["qingshui", "安得 · 芜湖清水"], ["hengan", "恒安"]];
     return pages.map(function (p) {
-      return '<section class="card"><div class="bar"><h2>' + p[1] + "</h2></div>" + table("policy-" + p[0], 860, [["规则", 16], ["内容", 30], ["对谁生效", 14], ["为什么", 26], ["由哪些测试守着", 14]],
+      return '<section class="card"><div class="bar"><h2>' + p[1] + "</h2></div>" + table("policy-" + p[0], 860, [["规则", 18], ["内容", 36], ["对谁生效", 16], ["为什么", 30]],
         S.policy.rules.filter(function (r) { return r.page === p[0]; }).map(function (r) {
-          return "<tr><td><b>" + esc(r.title) + "</b></td><td>" + esc(r.short) + "</td><td>" + esc(r.scope) + "</td><td>" + esc(r.why) + '</td><td class="s">' + r.tests.map(function (t) { return esc(t.split(".").pop()); }).join("<br>") + "</td></tr>";
+          return "<tr><td><b>" + esc(r.title) + "</b></td><td>" + esc(r.short) + "</td><td>" + esc(r.scope) + "</td><td>" + esc(r.why) + "</td></tr>";
         })) + "</section>";
     }).join("") + '<p class="s">这些规则只供查看，不能在页面上关闭。天数、时间和适用中心都从程序实际配置读取。</p>';
   }
@@ -1029,7 +1005,7 @@
         + platOpts.map(function (p) { return '<option value="' + p[0] + '"' + (plat === p[0] ? " selected" : "") + ">" + p[1] + "</option>"; }).join("")
         + '</select><span class="st ' + (bound ? "sent" : "check") + '">' + (bound ? "已绑定" : "未绑定") + "</span>"
         + '<button class="lk bad-t" data-a="rtDel" data-v="' + i + '">删除</button></div>'
-        + '<div class="grp-sec"><span class="s">负责的' + siteWord + "（已选 " + pickedCnt + " 个" + (r.isDefault ? " · 含兜底" : "") + "）</span>"
+        + '<div class="grp-sec"><span class="s">负责的' + siteWord + "（已选 " + pickedCnt + " 个" + (r.isDefault ? " · 其余中心默认发这里" : "") + "）</span>"
         + '<div class="site-pool">' + pool.map(function (s) {
           var owner = own.owners[s.key], mine = owner === i, taken = owner >= 0 && !mine;
           return '<button type="button" class="site-chip' + (mine ? " on" : taken ? " taken" : "") + '" data-a="rtSite" data-v="' + i + "|" + esc(s.key) + '"'
@@ -1038,7 +1014,7 @@
         }).join("") + "</div>"
         + (extras.length ? '<div class="s" style="margin-top:6px">补充关键词：' + esc(extras.join("、")) + "</div>" : "")
         + "</div>"
-        + '<div class="grp-ft"><label class="ck"><input type="checkbox" id="rt-' + i + '-d" data-rt="' + i + '" data-k="isDefault"' + (r.isDefault ? " checked" : "") + '><span>没单独选到的中心也发这里（兜底）</span></label>'
+        + '<div class="grp-ft"><label class="ck"><input type="checkbox" id="rt-' + i + '-d" data-rt="' + i + '" data-k="isDefault"' + (r.isDefault ? " checked" : "") + '><span>没单独选到的，默认发这里</span></label>'
         + '<details class="grp-bind" open><summary class="lk">群绑定与自定义词</summary><div class="grp-bind-in">'
         + '<div class="row"><input class="in" style="flex:1 1 180px" id="rt-' + i + '-chatId" data-rt="' + i + '" data-k="chatId" aria-label="群 ChatID" placeholder="群 ChatID（可群内 @机器人 自动填）" value="' + esc(r.chatId) + '">'
         + '<button class="sb" data-a="rtCopyBind" data-v="' + esc(gname) + '"' + (gname ? "" : " disabled") + '>复制「绑定 ' + esc(gname || "群名") + "」口令</button></div>"
@@ -1048,8 +1024,8 @@
 
     if (freeAnnto.length) {
       h += '<div class="s" style="padding:0 2px">' + (defAnnto
-        ? "未单独勾选的安得中心（" + esc(freeAnnto.map(function (s) { return s.label; }).join("、")) + "）会自动走兜底群「<b>" + esc(defAnnto.groupName || "未命名") + "</b>」。"
-        : '<span class="warn-t">⚠ ' + esc(freeAnnto.map(function (s) { return s.label; }).join("、")) + " 尚未归入任何群且没有设兜底，这些中心的车不会发群。</span>")
+        ? "未单独勾选的安得中心（" + esc(freeAnnto.map(function (s) { return s.label; }).join("、")) + "）默认发到「<b>" + esc(defAnnto.groupName || "未命名") + "</b>」。"
+        : '<span class="warn-t">⚠ ' + esc(freeAnnto.map(function (s) { return s.label; }).join("、")) + " 还没归入任何群，也没有默认群，这些中心的车不会发群。</span>")
         + "（" + esc(ex.join("、")) + " 仅导出 Excel，不参与分群发群。）</div>";
     }
 
@@ -1093,7 +1069,7 @@
           var stCls = x.bucket === "ready" ? "ready" : x.bucket === "sent" ? "sent" : "held";
           return '<div class="sim-item"><div class="row between"><div class="row"><b class="pl">' + esc(u.plate || u.driver || "-") + "</b>"
             + '<span class="vd ' + stCls + '">' + esc(u.label) + "</span>"
-            + (x.via === "default" ? '<span class="mini">兜底命中</span>' : "")
+            + (x.via === "default" ? '<span class="mini">按默认群</span>' : "")
             + '</div><span class="s">' + esc(u.site) + (u.time ? " · " + esc(mdhm(u.time)) : "") + "</span></div>"
             + (x.text ? '<pre class="sim-msg">' + esc(x.text) + "</pre>" : '<div class="s">未发车，发车后生成群消息。</div>')
             + "</div>";
@@ -1139,7 +1115,7 @@
     ["all_kw", "地址必须同时包含（选填）", "用逗号隔开，全部出现才算"],
     ["recv_kw", "收货客户必须包含（选填）", "例如：苏宁、京东；不填代表不限"]
   ];
-  var RULE = [["name", "则消息里显示为（仓库简称，必填）", "例如：襄阳中心仓"]].concat(RULE_CONDS);
+  var RULE = [["name", "就写成（仓库简称，必填）", "例如：襄阳中心仓"]].concat(RULE_CONDS);
   function ruleBody() {
     var r = S.rule || {}, b = { scope: r.scope || "all", enabled: r.enabled === undefined ? true : !!r.enabled, note: r.note || "" };
     RULE.forEach(function (f) { b[f[0]] = String(r[f[0]] || "").trim(); });
@@ -1151,7 +1127,7 @@
     var c = S.rules.custom || [], n = S.rules.builtinCounts || {}, pv = S.rulePv, r = S.rule, h = "";
     var sc = { all: "全部平台", wuhu: "仅芜湖" };
     h += '<section class="card"><div class="bar"><h2>自己加的规则</h2><div class="row"><button class="b" data-a="rulesReload">重新读取规则文件</button><button class="b1" data-a="ruleNew">补一条规则</button></div></div>'
-      + (c.length ? table("rule", 860, [["如果：适用平台", 10], ["收货城市", 9], ["地址关键词", 25], ["收货客户", 14], ["→ 则显示为（仓库简称）", 17], ["状态", 8], ["操作", 17]], c.map(function (x) {
+      + (c.length ? table("rule", 860, [["如果：适用平台", 10], ["收货城市", 9], ["地址关键词", 25], ["收货客户", 14], ["→ 就写成（仓库简称）", 17], ["状态", 8], ["操作", 17]], c.map(function (x) {
         return "<tr><td>" + esc(sc[x.scope] || x.scope) + "</td><td>" + esc(x.city || "不限") + "</td><td>" + esc([x.any_kw && "含其一：" + x.any_kw, x.all_kw && "同时含：" + x.all_kw].filter(Boolean).join("；") || "-") + "</td><td>" + esc(x.recv_kw || "-")
           + '</td><td><span class="rule-arrow">→</span><b>' + esc(x.name) + "</b></td><td>" + (x.enabled ? '<span class="st sent">在用</span>' : '<span class="st">停用</span>')
           + '</td><td><div class="row" style="gap:4px 14px"><button class="lk" data-a="ruleEdit" data-v="' + x.id + '">修改</button><button class="lk" data-a="ruleSwitch" data-v="' + x.id + '">' + (x.enabled ? "停用" : "启用") + '</button><button class="lk bad-t" data-a="ruleDel" data-v="' + x.id + '">删除</button></div></td></tr>';
@@ -1162,13 +1138,13 @@
       if (r.scope && !sc[r.scope]) scopeOpts.push([r.scope, r.scope]);
       h += '<section class="card pad col"><h2>' + (r.id ? "修改仓库简称规则" : "补一条仓库简称规则") + '</h2>'
         + '<div class="rule-flow">'
-        + '<div class="rule-if"><div class="rule-step"><em>如果（IF）</em>订单满足以下条件</div>'
+        + '<div class="rule-if"><div class="rule-step"><em>如果</em>订单满足以下条件</div>'
         + '<div class="grid">' + RULE_CONDS.map(function (f) {
           return field("rl-" + f[0], f[1], '<input class="in" id="rl-' + f[0] + '" data-rule="' + f[0] + '" placeholder="' + f[2] + '" value="' + esc(r[f[0]]) + '">');
         }).join("") + "</div>"
         + field("rl-scope", "适用平台", seg("ruleScope", scopeOpts, r.scope || "all")) + "</div>"
-        + '<div class="rule-then"><div class="rule-step"><em>则保存为（THEN）</em>消息里的仓库称呼</div>'
-        + field("rl-name", "显示为（必填）", '<input class="in" id="rl-name" data-rule="name" placeholder="例如：襄阳中心仓" value="' + esc(r.name) + '">')
+        + '<div class="rule-then"><div class="rule-step"><em>就写成</em>消息里的仓库称呼</div>'
+        + field("rl-name", "仓库称呼（必填）", '<input class="in" id="rl-name" data-rule="name" placeholder="例如：襄阳中心仓" value="' + esc(r.name) + '">')
         + '<div class="s">满足左侧条件后，发群消息里的收货地将统一写成这个称呼。</div></div></div>'
         + '<div class="row"><button class="b" data-a="rulePreview"' + (S.busy.rule ? " disabled" : "") + '>先看会影响哪些车</button><button class="b1" data-a="ruleSave"' + (pv && !S.busy.rule ? "" : " disabled") + '>保存规则</button><button class="b" data-a="ruleCancel">取消</button></div>';
       if (pv) h += "<div><b>" + (pv.affectedCount ? "当前安得的车里有 " + pv.affectedCount + " 条消息会变" : "当前安得的车里没有消息会变") + '</b></div>' + (pv.affected.length ? '<div class="inner scroll">' + table("pv", 600, [["车牌", 18], ["现在", 20], ["→ 改成", 20], ["地址", 42]], pv.affected.map(function (a) {
@@ -1177,7 +1153,7 @@
       h += "</section>";
     }
     return h + '<section class="card"><details open><summary class="pad" style="cursor:pointer;font-weight:600">自带规则 ' + (Number(n.wuhu || 0) + Number(n.hub || 0) + Number(n.ac || 0) + Number(n.bingxi || 0)) + ' 条<span class="s" style="font-weight:400">　芜湖 ' + (n.wuhu || 0) + "，客户仓 " + (n.hub || 0) + "，空调 " + (n.ac || 0) + "，冰洗 " + (n.bingxi || 0) + "</span></summary>"
-      + table("bi", 600, [["如果：收货城市", 14], ["地址关键词", 58], ["→ 则显示为（仓库简称）", 28]], (S.rules.builtinSample || []).map(function (x) { return "<tr><td>" + esc(x.city || "不限") + "</td><td>" + esc((x.any || []).join("、")) + '</td><td><span class="rule-arrow">→</span><b>' + esc(x.name) + "</b></td></tr>"; })) + '<p class="s note">这里列出前 40 条。</p></details></section>';
+      + table("bi", 600, [["如果：收货城市", 14], ["地址关键词", 58], ["→ 就写成（仓库简称）", 28]], (S.rules.builtinSample || []).map(function (x) { return "<tr><td>" + esc(x.city || "不限") + "</td><td>" + esc((x.any || []).join("、")) + '</td><td><span class="rule-arrow">→</span><b>' + esc(x.name) + "</b></td></tr>"; })) + '<p class="s note">这里列出前 40 条。</p></details></section>';
   }
 
   function sBot() {
@@ -1210,9 +1186,9 @@
       g.bad.forEach(function (a) { miss.push(accName(a) + "未登录"); });
       g.errs.forEach(function (e) { miss.push(e); });
     });
-    var h = '<section class="card pad col" style="gap:16px;max-width:900px"><div><h2 style="font-size:17px;margin-bottom:4px">切换初始化</h2><div>换到这台电脑接管时用一次：把之前已经发车的记为“已发送”，不发群。这样启用后不会把旧车再发一遍。</div></div>';
+    var h = '<section class="card pad col" style="gap:16px;max-width:900px"><div><h2 style="font-size:17px;margin-bottom:4px">把旧车记为已发送</h2><div>换到这台电脑接管时用一次：把之前已经发车的记为“已发送”，不发群。这样启用后不会把旧车再发一遍。</div></div>';
     var gapBox = miss.length ? '<div class="alert"><span><b>有车会漏标：</b>' + esc(miss.join("；")) + '。请确认登录后获取全部账号，避免漏标或重发。</span><div class="row"><button class="b" data-a="go" data-v="accounts">去登录</button></div></div>' : "";
-    if (corrupt()) return h + '<div class="alert">发送记录读不出来，恢复之后才能做切换初始化。</div></section>';
+    if (corrupt()) return h + '<div class="alert">发送记录读不出来，恢复之后才能做首次接管。</div></section>';
     if (I.step === 0) {
       h += '<div><b>只会标记已经获取到的车</b><p>同事最近几天发过的车都要先获取出来，没获取到的日期不会标记。</p></div>' + ps.map(function (p) {
         return '<label class="ck"><input type="checkbox" data-c="initPlat" data-v="' + p + '" id="ip-' + p + '"' + (I.plats[p] ? " checked" : "") + ">" + PLAT[p] + '<span class="s">' + esc(whenText(metaOf(p))) + "</span></label>";
@@ -1391,7 +1367,7 @@
     },
     clearView: function (v) {
       var plats = [v], label = PLAT[v];
-      ask("清空" + label + "的当前展示数据？", "仅清空页面上的本次查询缓存，让列表回到初始空状态。\n不会删除已发送记录、SQLite 账本、已导出 Excel 或账号登录状态。", "清空展示数据", false).then(function (y) {
+      ask("清空" + label + "的当前展示数据？", "仅清空页面上的本次查询缓存，让列表回到初始空状态。\n不会删除发送记录、已导出 Excel 或账号登录状态。", "清空展示数据", false).then(function (y) {
         if (!y) return;
         api("/api/v2/clear-view", { platforms: plats }).then(function (d) {
           if (d.ok) {
@@ -1426,7 +1402,7 @@
     },
     loginFresh: function (v) {
       var p = v.split(":");
-      ask("清缓存换号登录？", "这只会清除这一个账号槽位的独立浏览器登录缓存并重新弹出空白登录页，不会影响另外 6 个账号。", "清缓存并登录", false).then(function (y) {
+      ask("清缓存换号登录？", "这只会清除这一个账号的独立浏览器登录缓存并重新弹出空白登录页，不会影响另外 6 个账号。", "清缓存并登录", false).then(function (y) {
         if (!y) return;
         api("/api/v2/accounts/login", { platform: p[0], key: p[1], fresh: true }).then(function (d) {
           done(d, "已清缓存并打开空白登录窗口");
@@ -1488,7 +1464,7 @@
         var kws = words(r.words);
         if (!n) bad = "有一个群没填名字。";
         else if (seen[n]) bad = "“" + n + "”写了两次，群名不能重复。";
-        else if (!kws.length && !r.isDefault) bad = "“" + n + "”还没有勾选任何中心（如果只用来兜底，请勾选「没单独选到的中心也发这里」）。";
+        else if (!kws.length && !r.isDefault) bad = "“" + n + "”还没有勾选任何中心（如果只当默认群，请勾选「没单独选到的，默认发这里」）。";
         seen[n] = 1;
         return { groupName: n, platform: r.platform, sites: kws, chatId: String(r.chatId || "").trim(), isDefault: !!r.isDefault, boundAt: r.boundAt || "" };
       });
@@ -1671,8 +1647,8 @@
   var C = {
     S: S, esc: esc, num: num, md: md, hm: hm, mdhm: mdhm, clock: function () { return (S.ov && S.ov.now) || now(); }, dayAgo: dayAgo, lines: lines, api: api, say: say,
     render: function () { render(); }, refresh: function () { return refresh(); }, wait: wait, resetPages: resetPages, paginate: paginate, pagerHtml: pagerHtml,
-    vseg: vseg, docBadge: docBadge, rangeOf: rangeOf, metaOf: metaOf, whenText: whenText, validateQuery: validateQuery, gapStrip: gapStrip,
-    customerTotals: customerTotals, exportKeys: exportKeys, openConfirm: openConfirm, resolve: resolve,
+    docBadge: docBadge, rangeOf: rangeOf, metaOf: metaOf, whenText: whenText, validateQuery: validateQuery, gapStrip: gapStrip,
+    exportKeys: exportKeys, openConfirm: openConfirm, resolve: resolve,
     actions: function (more) { Object.assign(A, more); },
     copyText: function (t) {
       if (!navigator.clipboard) { say("浏览器不允许复制，请在框里手动选中复制。", true); return; }

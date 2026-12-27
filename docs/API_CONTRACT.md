@@ -33,7 +33,7 @@
 | `GET /api/v2/ledger/status` | 查询 SQLite 账本健康与备份列表 | 返回 `{ok, ledger: {corrupt, reason, dbPath, backups[], counts}}` |
 | `POST /api/v2/ledger/backup` | 手动创建一份 SQLite 备份 | 返回最新 `ledger` 状态 |
 | `POST /api/v2/ledger/restore` | **账本损坏后一键从备份恢复** | 入参：`{backup?: "文件名"}`（留空用最新 `.bak`），恢复 SQLite 并重建 JSON 镜像 |
-| `POST /api/v2/ledger/baseline-init` | **切换初始化（只标已发，绝不发群）** | 入参：`{platforms: ["annto", "hengan"]}`，返回 `{markedAnnto, markedHengan, message}` |
+| `POST /api/v2/ledger/baseline-init` | **首次接管（只标已发，绝不发群）** | 入参：`{platforms: ["annto", "hengan"]}`，返回 `{markedAnnto, markedHengan, message}` |
 | `POST /api/v2/ledger/resolve-uncertain` | 人工处置发送超时「结果不明」车辆 | 入参：`{action: "mark_sent"\|"allow_retry", platform, key, attemptId?}` |
 | `POST /api/v2/ledger/export-bundle` | 打包跨电脑账本迁移 zip（不含密钥/Cookie） | 返回 `{ok, path, files[], size, message}` |
 | `POST /api/v2/ledger/import-history` | 导入同事旧 `.cache` 目录或迁移 zip | 入参：`{sourcePath, dryRun?: bool}`，先传 `dryRun: true` 预检再正式导入 |
@@ -83,8 +83,9 @@
 | `code`、`label`、`reason` | 结论代码、显示文字、原因。代码有 `ready`、`repost`、`held`、`unverified`、`mixed`、`uncertain`、`sent`、`pending`，`stale`（上次获取失败的旧数据）、`corrupt`（发送记录异常），恒安另有 `before14`、`departure`、`wait22`、`expired` |
 | `canSend`、`canExport`、`defaultChecked` | 能不能发、能不能导出、获取后是否默认勾选 |
 | `ack` | 进预览前要人工确认的类型：`early`（未齐套或未核实）、`resend`（重发或含旧单）、空 |
-| `plate`、`plateSource`、`transitPlate`、`fixedPlate` | 真实车牌、来自哪一级、在途车牌、已固定车牌 |
-| `readyCount`、`totalCount`、`pendingList[]` | 已装齐几张、共几张、差哪几张 |
+| `plate`、`plateSource`、`transitPlate`、`fixedPlate` | 写进群消息的车牌、车牌依据、在途车牌、固定车牌。车牌依据：清水是 `拍照识别` / `固定车牌` / `近30天常用` / `最大一单`，普通中心是 `拍照识别` 或 `平台登记` |
+| `readyCount`、`totalCount`、`pendingList[]` | 已发车几张、共几张、差哪几张 |
+| `amount` | 恒安的数量依据：`全部实装` / `部分实装` / `暂用开单` |
 | `lines[]` | 每张单：`cp`、`status`、`ready`、`time`、`qty`、`volume`、`counted`（是否计入合计）、`sentAt` 等 |
 | `checks[]` | 逐条判定：`rule`（对应规则清单的 id）、`state`（`ok` / `no` / `warn`）、`title`、`detail` |
 | `manual`、`refetch`、`partial` | 恒安：为什么要人工发；过了 14:00 要重新获取；只走了一部分 |

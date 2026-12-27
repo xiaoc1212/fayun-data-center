@@ -46,7 +46,7 @@ class LedgerDB:
     def _set_corrupt(self, source, reason):
         self._corrupt = True
         self._corrupt_source = str(source or "")
-        self._corrupt_reason = str(reason or "账本文件损坏")
+        self._corrupt_reason = str(reason or "发送记录文件损坏")
 
     def _clear_corrupt(self):
         self._corrupt = False
@@ -121,7 +121,7 @@ class LedgerDB:
                 finally:
                     conn.close()
             except Exception as exc:
-                self._set_corrupt("ledger.db", "SQLite 账本无法读取或已损坏：%s" % exc)
+                self._set_corrupt("ledger.db", "发送记录无法读取或已损坏：%s" % exc)
 
     def verify_health(self, mirror_json_paths=None):
         """校验 SQLite 主库及镜像 JSON 文件是否完整；任一损坏即进入自锁状态。"""
@@ -138,7 +138,7 @@ class LedgerDB:
                     finally:
                         conn.close()
                 except Exception as exc:
-                    self._set_corrupt("ledger.db", "SQLite 账本损坏：%s" % exc)
+                    self._set_corrupt("ledger.db", "发送记录损坏：%s" % exc)
                     return False
             # 2) 检查外部镜像 JSON 文件（防止旧历史文件被截断一半后程序静默当成全部未发）
             for label, path, root_key in (mirror_json_paths or []):
@@ -162,7 +162,7 @@ class LedgerDB:
     def ensure_writable(self, mirror_json_paths=None):
         with self._lock:
             if not self.verify_health(mirror_json_paths):
-                raise LedgerCorruptError(self._corrupt_reason or "发送记录账本损坏，已停止发送")
+                raise LedgerCorruptError(self._corrupt_reason or "发送记录损坏，已停止发送")
 
     def list_backups(self):
         with self._lock:
@@ -213,7 +213,7 @@ class LedgerDB:
                     finally:
                         conn.close()
                 except Exception as exc:
-                    self._set_corrupt("ledger.db", "读取账本统计失败：%s" % exc)
+                    self._set_corrupt("ledger.db", "读取发送记录统计失败：%s" % exc)
             return {
                 "ok": not self._corrupt,
                 "corrupt": bool(self._corrupt),
@@ -285,7 +285,7 @@ class LedgerDB:
         """以事务方式全量写入指定命名空间，可选同步原子写入镜像 JSON 并滚动备份。"""
         with self._lock:
             if self._corrupt:
-                raise LedgerCorruptError(self._corrupt_reason or "账本损坏，禁止写入")
+                raise LedgerCorruptError(self._corrupt_reason or "发送记录损坏，禁止写入")
             if backup and os.path.isfile(self.db_path):
                 try:
                     self.create_backup()
@@ -333,7 +333,7 @@ class LedgerDB:
             elif cands:
                 chosen = cands[0]["path"]
             if not chosen or not os.path.isfile(chosen):
-                raise RuntimeError("没有找到可用的账本备份文件")
+                raise RuntimeError("没有找到可用的发送记录备份")
             # 先校验备份完整性
             conn = self._connect(chosen)
             try:
@@ -371,7 +371,7 @@ class LedgerDB:
                         json.dump({rkey: data, "restoredAt": _now_str()}, f, ensure_ascii=False, indent=1)
                     os.replace(tmp, mpath)
             return {"ok": True, "backup": os.path.basename(chosen), "counts": restored_counts,
-                    "message": "已从备份 %s 恢复账本，请先对照企微群核对已发送车辆后再发新车" % os.path.basename(chosen)}
+                    "message": "已从备份 %s 恢复发送记录，请先对照企微群核对已发送车辆后再发新车" % os.path.basename(chosen)}
 
     # ---------------- 发送尝试与「结果不明」保护 ----------------
     def record_send_attempt(self, platform, unit_key, status, plate="", group_name="",

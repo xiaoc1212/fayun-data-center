@@ -5,6 +5,50 @@
 })(typeof self !== "undefined" ? self : this, function () {
   "use strict";
 
+  /* ==================== 统一列模型 ====================
+     安得普通中心、芜湖清水、恒安（以及以后的敏思达）共用这一套列：顺序、宽度、位置都在这里定，各页只填内容。
+     宽度按微软雅黑下的最长内容定：11 位手机号、8 位新能源车牌、19 位 CP 单号、4 个字的平台状态都放得下。
+     cap 是表头下的小字；空名称由各页给出（依据、单位、单号）。收货地宽度为 0，吃掉剩余宽度，长地址一律省略号。
+     账号和目标群平时写在「发货地」第二行，表格够宽时才拆成独立列（见 workbench.css 的三档列宽）。 */
+  var COLS = [
+    { key: "pick", name: "", width: 34 },
+    { key: "code", name: "能不能发", cap: "系统判断", width: 94 },
+    { key: "time", name: "发车时间", width: 92 },
+    { key: "status", name: "平台状态", cap: "平台原文", width: 72 },
+    { key: "whole", name: "齐套", cap: "已发车/总单", width: 74 },
+    { key: "plate", name: "车牌", cap: "写进群消息", width: 88 },
+    { key: "basis", name: "", width: 80, own: true },
+    { key: "driver", name: "司机", cap: "电话", width: 92 },
+    { key: "from", name: "发货地", cap: "账号 · 目标群", width: 124 },
+    { key: "account", name: "账号", width: 68, wide: true },
+    { key: "group", name: "目标群", width: 112, wide: true },
+    { key: "to", name: "收货地", width: 0 },
+    { key: "qty", name: "", cap: "合计", width: 56, num: true },
+    { key: "volume", name: "方", cap: "合计", width: 76, num: true },
+    { key: "gross", name: "吨", cap: "合计", width: 54, num: true },
+    { key: "no", name: "", width: 162 }
+  ];
+  // 提醒标签：筛选项和表格里的标签都从这里取，保证一字不差
+  var TAGS = { edited: "消息已手改", old: "含已发旧单", partial: "部分发车", manual: "要人工发", transit: "在途车牌不同", nomatch: "未匹配仓库" };
+  function tagsOf(u, edited) {
+    return [u.hasSent && TAGS.old, u.manual && TAGS.manual, u.partial && TAGS.partial, transitDiffers(u) && TAGS.transit,
+      u.fallbackName && TAGS.nomatch, edited && TAGS.edited].filter(Boolean);
+  }
+  function transitDiffers(u) { return !!(u.transitPlate && u.plate && u.transitPlate !== u.plate); }
+  function statusText(x) { return x === "30" ? "未发车" : x; }
+  // 表格里只放得下几个字，完整原因在右侧详情里
+  function brief(u) {
+    var n = (u.pendingList || []).length;
+    switch (u.code) {
+      case "ready": return "";
+      case "held": return n ? "还差 " + n + " 张" : "还有单没发车";
+      case "sent": return u.reason;
+      case "before14": return u.refetch ? "请重新获取" : "到点后再看";
+      default: return { unverified: "等下一轮再查", mixed: "先核对再发", repost: "发后改过车牌", uncertain: "去群里核对", stale: "请重新获取",
+        corrupt: "记录读不出来", pending: "只可导出", departure: "还没离场", wait22: "无司机未发车", expired: "无司机未发车" }[u.code] || u.reason || "";
+    }
+  }
+
   function words(text) { return String(text || "").toLowerCase().split(/[,，、;；\s]+/).filter(Boolean); }
 
   function textOf(u) {
@@ -49,7 +93,7 @@
           : { value: v, count: count[v] || 0, on: want.indexOf(v) >= 0 };
       });
       if (g.hideZero && !g.fixed) opts = opts.filter(function (o) { return o.count > 0 || o.on; });
-      return { key: g.key, label: g.label, more: !!g.more, alert: !!g.alert, fixed: !!g.fixed, fixedTip: g.fixedTip || "", options: opts };
+      return { key: g.key, label: g.label, alert: !!g.alert, fixed: !!g.fixed, fixedTip: g.fixedTip || "", line: g.line || 3, options: opts };
     });
   }
   function toggle(picked, group, value) {
@@ -319,7 +363,7 @@
     return { groups: groups, unmatched: unmatched };
   }
 
-  return { words: words, filter: filter, facets: facets, toggle: toggle, ready: ready, bag: bag, exportKeys: exportKeys,
+  return { COLS: COLS, TAGS: TAGS, tagsOf: tagsOf, transitDiffers: transitDiffers, statusText: statusText, brief: brief, words: words, filter: filter, facets: facets, toggle: toggle, ready: ready, bag: bag, exportKeys: exportKeys,
     rowClick: rowClick, autoOpen: autoOpen, step: step, unfolded: unfolded, reconcileDrafts: reconcileDrafts, sum: sum,
     sitePool: sitePool, matchRoute: matchRoute, siteOwners: siteOwners, toggleRouteSite: toggleRouteSite, simulateRoutes: simulateRoutes };
 });

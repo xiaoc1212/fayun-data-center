@@ -47,7 +47,7 @@ class Annto(TF.Workspace):
         u = self.units()
         truck, waiting = u[("truck", "甲")], u[("truck", "乙")]
         self.assertEqual((truck["code"], truck["label"], truck["volume"], len(truck["keys"])), ("held", "未齐套", 120, 2))
-        self.assertEqual((truck["plate"], truck["plateSource"], truck["page"]), ("皖N00009", "装货识别", "qingshui"))
+        self.assertEqual((truck["plate"], truck["plateSource"], truck["page"]), ("皖N00009", "拍照识别", "qingshui"))
         self.assertEqual([(x["cp"], x["counted"]) for x in truck["lines"]], [("Q1", True), ("Q2", True), ("Q3", False)])
         self.assertIn("120方", truck["message"])
         self.assertEqual((waiting["code"], waiting["keys"], len(waiting["pendingKeys"]), waiting["canSend"]), ("pending", [], 1, False))
@@ -72,7 +72,7 @@ class Annto(TF.Workspace):
                 mock.patch.object(S, "load_history_safe", return_value=(hist, "")):
             self.fetch("main", start="2030-01-08")
             truck = self.units()[("truck", "甲")]
-        self.assertEqual((truck["code"], truck["label"], truck["reason"]), ("mixed", "含已发旧单", "01-08 已发 1 张，新单 1 张"))
+        self.assertEqual((truck["code"], truck["label"], truck["reason"]), ("mixed", "新旧单混装", "01-08 已发 1 张，新单 1 张"))
         self.assertEqual((truck["defaultChecked"], truck["ack"], truck["hasSent"]), (False, "resend", True))
         self.assertEqual([x["cp"] for x in truck["lines"] if x["sentAt"]], ["Q1"])
 
@@ -93,6 +93,14 @@ class Annto(TF.Workspace):
             self.assertIn("发送去重", titles)
             self.assertNotIn("没发过", titles)
             self.assertNotIn("去重", titles)
+
+    def test_ordinary_truck_says_where_its_plate_comes_from(self):
+        self.put("main", cases.order("P1", cases.HEFEI, "鲁B00011", "有拍照", TF.washer(60.0), ocr="鲁B00012"),
+                 cases.order("P2", cases.HEFEI, "鲁B00013", "没拍照", TF.washer(60.0), ocr=""))
+        self.fetch("main")
+        u = self.units()
+        self.assertEqual([(x["plate"], x["transitPlate"], x["plateSource"]) for x in (u[("car", "有拍照")], u[("car", "没拍照")])],
+                         [("鲁B00012", "鲁B00011", "拍照识别"), ("鲁B00013", "鲁B00013", "平台登记")])
 
     def test_fallback_warehouse_check_avoids_jargon(self):
         self.put("main", cases.order("F1", cases.HEFEI, "鲁B00009", "兜底甲",
@@ -155,7 +163,7 @@ class Hengan(unittest.TestCase):
     def test_late_departure_needs_a_person(self):
         late = self.order(dep=DAY + " 22:30:00")
         self.assertIn("22:00 后才发车", self.unit(DAY + " 22:40:00", late)["manual"])
-        self.assertIn("请人工发", self.unit("2030-01-11 08:00:00", late)["manual"])
+        self.assertIn("要人工发", self.unit("2030-01-11 08:00:00", late)["manual"])
         self.assertEqual(self.unit(DAY + " 22:40:00", late, sent=True)["manual"], "")
         self.assertEqual(self.unit(DAY + " 21:00:00", self.order(dep=DAY + " 20:00:00"))["manual"], "")
         self.assertIn("仍未发车", self.unit(DAY + " 22:05:00", self.order(loading=DAY + " 11:00:00"))["manual"])
@@ -164,9 +172,9 @@ class Hengan(unittest.TestCase):
         u = self.unit(DAY + " 14:05:00", self.order(dep=DAY + " 09:00:00", real=(80, 8000, 800)), self.order("P2"))
         self.assertEqual((u["code"], u["partial"], u["reason"], u["amount"]), ("ready", True, "发车 1 / 2 单", "部分实装"))
         self.assertEqual((u["volume"], u["openVolume"]), (18, 20))
-        self.assertEqual(self.unit(DAY + " 14:05:00", self.order(dep=DAY + " 09:00:00"))["amount"], "暂用开单量")
+        self.assertEqual(self.unit(DAY + " 14:05:00", self.order(dep=DAY + " 09:00:00"))["amount"], "暂用开单")
         titles = [c["title"] for c in u["checks"]]
-        self.assertIn("数量口径", titles)
+        self.assertIn("数量依据", titles)
         self.assertNotIn("数量来源", titles)
 
     def test_customers_can_be_found_by_original_or_grouped_name(self):

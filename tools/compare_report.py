@@ -135,7 +135,7 @@ def compare_hengan(old, new):
     return sorted(out, key=lambda x: (order(x["result"]), x["row"]["site"], x["row"]["time"]))
 
 
-# ---------- 清水：混单推演、装货识别 ----------
+# ---------- 清水：混单推演、拍照识别 ----------
 def qingshui_orders(raw, sites):
     seen = {}
     for a in raw["annto"].values():
@@ -182,7 +182,7 @@ def rehearse_mixed(orders, now, days=30, range_days=3, wait_days=7):
 
 
 def plate_quality(orders, start):
-    """装货识别：覆盖率，以及能自动看出来的可疑情况。准不准要人来判断。"""
+    """拍照识别：覆盖率，以及能自动看出来的可疑情况。准不准要人来判断。"""
     dispatched = [o for o in orders if confirm_time(o)]
     usual = collections.defaultdict(collections.Counter)
     for o in dispatched:
@@ -200,7 +200,7 @@ def plate_quality(orders, start):
         ocr, now = clean(o.get("ocrVehicleCard")), clean(o.get("vehicleCard"))
         top = usual[who].most_common(1)[0][0] if usual[who] else ""
         note = "没有识别" if not ocr else "格式不像车牌" if not PLATE.match(ocr) else "同一司机识别出多个车牌" if len(seen[who]) > 1 else \
-            "" if ocr in (now, top) else "和在途车牌、30 天最多都不同"
+            "" if ocr in (now, top) else "和在途车牌、近30天常用都不同"
         rows.append([who[1], clean(o.get("dispatchNo")), confirm_time(o), now, ocr, top, note, ""])
     return rows
 
@@ -312,12 +312,12 @@ def build(raw, old, new, path, exports=None):
         ocr = plate_quality(qs, start30)
         total, have = len(ocr), sum(1 for r in ocr if r[4])
         near = [r for r in ocr if r[2][:10] >= raw["start"]]
-        lines.append("清水装货识别覆盖率：近 30 天 %d / %d 张（%s），本次范围 %d / %d 张" % (
+        lines.append("清水拍照识别覆盖率：近 30 天 %d / %d 张（%s），本次范围 %d / %d 张" % (
             have, total, "%.0f%%" % (have * 100.0 / total) if total else "-", sum(1 for r in near if r[4]), len(near)))
         doubt = [r for r in ocr if r[6]]
         kinds = collections.Counter(r[6] for r in doubt)
         lines.append("需要人工看的识别 %d 张：%s" % (len(doubt), "，".join("%s %d" % kv for kv in kinds.most_common()) or "没有"))
-        sheet(wb, "装货识别", [("司机", 10), ("CP 单号", 23), ("确认时间", 18), ("现在的在途车牌", 14), ("装货识别", 13), ("该司机 30 天最多", 15), ("可疑情况", 26), ("人工判断：真实车牌", 20)],
+        sheet(wb, "拍照识别", [("司机", 10), ("CP 单号", 23), ("确认时间", 18), ("现在的在途车牌", 14), ("拍照识别", 13), ("该司机近30天常用", 15), ("可疑情况", 26), ("人工判断：真实车牌", 20)],
               sorted(ocr, key=lambda r: not r[6]), lambda r: "FFF1D6" if r[6] else None, "近 30 天已发车的清水单。有可疑情况的排在前面。")
         if files:
             ours = {cp: x for x in rows for cp in x["cps"]}
