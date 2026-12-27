@@ -1,0 +1,374 @@
+/* 安得、恒安两页共用的骨架：① 获取数据、本页规则、② 筛选结果、③ 使用、表格与右侧详情。
+   各页只提供自己的规则、筛选项和表格列（page_annto.js / page_hengan.js），业务结论全部来自后端的 units。 */
+window.Board = function (C) {
+  "use strict";
+  var S = C.S, VM = window.VM, esc = C.esc, num = C.num, specs = {};
+  var EMPTY = { fold: {} };
+
+  function store(key, value) {
+    try {
+      if (value === undefined) return JSON.parse(localStorage.getItem(key));
+      localStorage.setItem(key, JSON.stringify(value));
+    } catch (e) { return null; }
+  }
+  function stateOf(p) {
+    var spec = specs[p], s = S.board[p];
+    if (!s) {
+      s = S.board[p] = { tab: spec.tabs[0].key, view: {}, pick: {}, q: {}, src: {}, fold: { one: {}, all: null }, only: false,
+        rules: store("console.rules." + p) !== false };
+      spec.sources().forEach(function (x) { s.src[x.key] = true; });
+    }
+    return s;
+  }
+  function register(spec) { specs[spec.platform] = spec; }
+  function has(p) { return !!specs[p]; }
+
+  // ---------- 数据 ----------
+  function units(p) { return (S.ov && S.ov.units && S.ov.units[p]) || []; }
+  function find(id) {
+    return units(id.indexOf("hengan::") === 0 ? "hengan" : "annto").find(function (u) { return u.id === id; });
+  }
+  function pageUnits(p, tab) { return units(p).filter(function (u) { return u.page === tab; }); }
+  function visible(p, tab) {
+    var s = stateOf(p);
+    return VM.filter(pageUnits(p, tab), specs[p].groups(tab), s.pick[tab] || {}, s.q[tab]);
+  }
+  function shown(p) {
+    var map = {};
+    specs[p].tabs.forEach(function (t) { visible(p, t.key).forEach(function (u) { map[u.id] = true; }); });
+    return map;
+  }
+  function bag(p) {
+    var s = stateOf(p);
+    return VM.bag(units(p), S.sel, shown(p), S.moved, s.only && specs[p].tabs.length > 1 ? s.tab : "");
+  }
+  function selectDefaults(p) {
+    var map = shown(p);
+    units(p).forEach(function (u) { if (u.defaultChecked && map[u.id]) S.sel[u.id] = true; });
+  }
+  function sources(p) {
+    var s = stateOf(p);
+    return specs[p].sources().filter(function (x) { return s.src[x.key]; }).map(function (x) { return x.key; });
+  }
+  function textOf(u) { return S.drafts[u.id] ? S.drafts[u.id].text : u.message || ""; }
+
+  // ---------- 小零件 ----------
+  function tag(u) { return '<span class="vd ' + u.code + '">' + esc(u.label) + "</span>"; }
+  function pick(u) {
+    var name = [u.driver, u.plate].filter(Boolean).join(" ") || u.orderNos[0] || "这一行";
+    return '<td class="pickcell"><label><input type="checkbox" data-c="unit" data-v="' + esc(u.id) + '" aria-label="选择 ' + esc(name) + '"'
+      + (S.sel[u.id] ? " checked" : "") + (u.canExport ? "" : " disabled") + "></label></td>";
+  }
+  function row(u, cells, more) {
+    return '<tr data-row="' + esc(u.id) + '" class="' + (S.open === u.id ? "open " : "") + (S.sel[u.id] ? "on " : "") + (more || "") + '">' + cells + "</tr>";
+  }
+  function cell(top, sub, cls) {
+    return "<td" + (cls ? ' class="' + cls + '"' : "") + "><div>" + top + "</div>" + (sub ? '<div class="s">' + sub + "</div>" : "") + "</td>";
+  }
+  // 缺哪几张单在右侧详情里写全，表格里只写张数，避免长单号在窄列里折行
+  function brief(u) {
+    if (u.manual && u.code === "ready") return "请人工发";
+    if (u.code !== "held" || !(u.pendingList || []).length) return u.reason;
+    var st = u.pendingList.map(function (x) { return (/（(.+)）/.exec(x) || [])[1]; }).filter(function (x, i, a) { return x && a.indexOf(x) === i; });
+    return "差 " + u.pendingList.length + " 张" + (st.length ? "：" + st.join("、") : "");
+  }
+  function verdict(u) {
+    var extra = (S.drafts[u.id] ? '<span class="mini">已改</span>' : "") + (S.moved[u.id] ? '<span class="mini red">已确认</span>' : "");
+    return cell(tag(u) + extra, '<span class="' + (u.hasSent ? "bad-t b7" : u.manual ? "warn-t b7" : "") + '">'
+      + esc(brief(u)) + "</span>");
+  }
+  // cols: [标题, 宽度(px，空为自动), 是否数字]
+  function table(cols, body, opt) {
+    opt = opt || {};
+    return '<table class="t bt ' + (opt.cls || "") + '"><colgroup>' + cols.map(function (c) {
+      return "<col" + (c[1] ? ' style="width:' + c[1] + 'px"' : "") + ">";
+    }).join("") + "</colgroup><thead><tr>" + cols.map(function (c, i) {
+      return '<th scope="col"' + (c[2] ? ' class="n"' : i === 0 ? ' class="pickcell"' : "") + ">" + c[0] + "</th>";
+    }).join("") + "</tr></thead><tbody>" + body + "</tbody></table>";
+  }
+  function pageBox(rows) {
+    var able = rows.filter(function (u) { return u.canExport; });
+    return '<label><input type="checkbox" data-c="unitPage" aria-label="全选本页"'
+      + (able.length && able.every(function (u) { return S.sel[u.id]; }) ? " checked" : "") + (able.length ? "" : " disabled") + "></label>";
+  }
+  function orders(list) {
+    return list.slice(0, 2).map(function (x) { return '<div class="nw">' + esc(x) + "</div>"; }).join("")
+      + (list.length > 2 ? '<div class="s">另 ' + (list.length - 2) + " 张</div>" : "");
+  }
+
+  // ---------- ① 获取数据 ----------
+  function fetchBand(spec, s) {
+    var p = spec.platform, r = C.rangeOf(p), today = C.dayAgo(0), keys = sources(p), chk = C.validateQuery(p);
+    var bad = chk.error || (keys.length ? "" : "请先勾选要更新的" + spec.sourceWord + "。");
+    var busy = S.busy.query, quick = [[today, "今天"], [C.dayAgo(2), "近 3 天"], [C.dayAgo(6), "近 7 天"]];
+    var h = '<section class="band fetch query-panel"><div class="row"><h2>① 获取数据<small>联网，改了要重新获取</small></h2>'
+      + '<div class="sg">' + quick.map(function (x) {
+        return '<button data-a="range" data-v="' + x[0] + '" aria-pressed="' + (r.to === today && r.from === x[0]) + '">' + x[1] + "</button>";
+      }).join("") + "</div>"
+      + '<input class="in" type="date" id="from" aria-label="开始日期" data-f="from" value="' + esc(r.from) + '"><span>至</span>'
+      + '<input class="in" type="date" id="to" aria-label="结束日期" data-f="to" value="' + esc(r.to) + '"><span class="grow"></span>'
+      + '<div class="go"><button class="b1 big" data-a="query" data-v="' + p + '"' + (busy || bad ? " disabled" : "") + ">"
+      + (busy ? "获取中…" : esc(spec.fetchLabel(keys))) + '</button><span class="s">' + esc(spec.fetchNote(keys)) + "</span></div>"
+      + (busy ? '<button class="b-stop big" data-a="cancelJobs" data-v="' + p + '">中止</button>' : "") + "</div>"
+      + '<div class="row srcs"><b class="lbl">本次联网更新</b>' + spec.sources().map(function (x) {
+        return '<div class="src' + (s.src[x.key] ? " on" : "") + '"><label><input type="checkbox" data-c="src" data-v="' + esc(x.key) + '"'
+          + (s.src[x.key] ? " checked" : "") + "><b>" + esc(x.name) + '</b></label><span class="s' + (x.warn ? " warn-t b7" : "") + '">'
+          + esc(x.when) + "</span>" + (x.scope ? '<span class="scope">' + x.scope + "</span>" : "") + "</div>";
+      }).join("") + "</div>";
+    if (bad) h += '<div class="warn-t">' + esc(bad) + "</div>";
+    else if (S.dirty[p]) h += '<div class="warn-t">条件已修改，下面还是上次的结果。点「' + esc(spec.fetchLabel(keys)) + "」更新。</div>";
+    if (S[p] && S[p].narrow) h += '<div class="warn-t">这批数据是旧版按条件取的，整车可能缺单。请重新获取，之后才能预览。</div>';
+    return h + "</section>" + C.gapStrip(p);
+  }
+
+  // ---------- 本页规则 ----------
+  function ruleCard(r, i, count) {
+    return '<div class="rule"><b>' + (i ? "<em>" + i + "</em>" : "") + esc(r.title) + '</b><span title="' + esc(r.why) + '"><i>'
+      + esc(r.scope) + "。</i>" + esc(r.short) + (count || "") + "</span></div>";
+  }
+  function countLink(tab, group, values, text) {
+    return ' <button class="lk" data-a="ruleSee" data-v="' + esc(JSON.stringify([tab, group, values])) + '">' + esc(text) + "</button>";
+  }
+  function policy(id) { return ((S.policy && S.policy.rules) || []).find(function (r) { return r.id === id; }); }
+  function rulesBand(spec, s) {
+    var part = spec.rules(s.tab), btn = '<button class="sb" data-a="rulesFold" data-v="' + spec.platform + '" aria-expanded="' + s.rules + '">'
+      + (s.rules ? "收起规则" : "展开规则") + "</button>";
+    if (!s.rules) return '<section class="band rules slim row"><h2>' + part.title + '</h2><span class="grow el">' + esc(part.names.join(" · ")) + "</span>" + btn + "</section>";
+    return '<section class="band rules"><div class="rh"><h2>' + part.title + "</h2>" + btn + '</div><div class="rb">' + part.html + "</div></section>";
+  }
+
+  // ---------- ② 筛选结果 ----------
+  function filterBand(spec, s) {
+    var tab = s.tab, picked = s.pick[tab] || {}, groups = VM.facets(pageUnits(spec.platform, tab), spec.groups(tab), picked, s.q[tab]);
+    return '<section class="band look"><div class="row"><h2>② 筛选结果<small>只改显示，不联网，不影响装齐判断和发群</small></h2><span class="grow"></span>'
+      + '<input id="bq" class="in" type="search" data-f="bq" aria-label="在结果中搜索" placeholder="' + esc(spec.searchHint) + '" value="' + esc(s.q[tab] || "")
+      + '" title="可以一次粘贴多个单号"><button class="sb" data-a="clearPick">清除筛选</button></div><div class="fg">'
+      + groups.map(function (g) {
+        return '<div class="g" role="group" aria-label="' + esc(g.label) + '"><span class="lbl">' + esc(g.label) + "</span>" + g.options.map(function (o) {
+          return '<label class="chip' + (o.on ? " on" : "") + (o.count || o.on ? "" : " zero") + '"><input type="checkbox" data-c="facet" data-g="' + esc(g.key)
+            + '" data-v="' + esc(o.value) + '"' + (o.on ? " checked" : "") + ">" + esc(o.value) + "<i>" + o.count + "</i></label>";
+        }).join("") + "</div>";
+      }).join("") + "</div></section>";
+  }
+
+  // ---------- ③ 使用 ----------
+  function useBar(spec, s, list) {
+    var p = spec.platform, b = bag(p), n = b.usable.length, many = spec.tabs.length > 1, tabs = {};
+    spec.tabs.forEach(function (t) { tabs[t.key] = t; });
+    var parts = spec.tabs.filter(function (t) { return b.pages[t.key]; }).map(function (t) {
+      return (many ? t.name + " " : "") + "<b>" + b.pages[t.key] + "</b> " + t.unit;
+    });
+    var busy = S.busy.query || S.busy.exporting, targets = n ? b.usable : list.filter(function (u) { return u.canExport; });
+    var h = '<section class="band use" id="useBar"><div class="row"><h2>③ 使用</h2><span class="picked">' + (n ? "已选 " + parts.join(" + ") + " → <b>" + b.send.length + "</b> 条消息" : "还没有勾选")
+      + '</span><button class="sb" data-a="pickUnits" data-v="ready">选可发</button><button class="sb" data-a="pickUnits" data-v="all">全选当前</button>'
+      + '<button class="sb" data-a="pickUnits" data-v="none"' + (Object.keys(S.sel).length ? "" : " disabled") + ">全部取消</button>"
+      + (many ? '<label class="ck s"><input type="checkbox" data-c="only"' + (s.only ? " checked" : "") + ">仅操作当前分页</label>" : "")
+      + '<span class="grow"></span>' + (S.lastExport[p] ? '<button class="lk" data-a="file" data-v="' + esc(S.lastExport[p]) + '">打开刚导出的</button>' : "")
+      + '<button class="b2 big" data-a="exportUnits"' + (!targets.length || busy ? " disabled" : "") + ">" + (S.busy.exporting ? "导出中…"
+        : "导出 Excel · " + (n ? "已选 " + n : "当前 " + targets.length)) + "</button>"
+      + '<button class="b3 big" data-a="previewUnits"' + (!b.send.length || busy || S.busy.preview ? " disabled" : "") + ">群发预览 · " + b.send.length + " 条</button></div>";
+    var notes = [];
+    if (b.hidden.length) notes.push("另有 <b>" + b.hidden.length + "</b> 辆已勾但被筛掉，不会导出或发群"
+      + '<button class="sb" data-a="dropHidden">取消这 ' + b.hidden.length + " 辆勾选</button>");
+    if (b.elsewhere.length) notes.push("另一个分页勾了 <b>" + b.elsewhere.length + "</b> 辆，这次不带上");
+    if (b.blocked.length) {
+      var wait = b.blocked.filter(function (u) { return u.canSend; }).length, never = b.blocked.length - wait;
+      notes.push([wait ? "<b>" + wait + "</b> 辆要先点开详情确认，才能进群发预览" : "", never ? "<b>" + never + "</b> 辆现在不能发，只能导出" : ""].filter(Boolean).join("；"));
+    }
+    return h + (notes.length ? '<div class="row notes">' + notes.map(function (x) { return "<span>" + x + "</span>"; }).join("") + "</div>" : "") + "</section>";
+  }
+
+  // ---------- 右侧详情 ----------
+  function actions(u) {
+    var b = function (a, label, cls) { return '<button class="b ' + (cls || "") + '" data-a="' + a + '" data-v="' + esc(u.id) + '">' + label + "</button>"; };
+    if (S.moved[u.id]) return ["已人工确认，会进入群发预览，发送前还会再核对一次。", b("unconfirm", "撤销确认")];
+    if (u.code === "uncertain") return ["上次发送时企业微信没有回应。请先到群里看有没有收到。", b("unitGot", "群里有，记为已发") + b("unitNotGot", "群里没有，允许重发")];
+    if (u.code === "held") return ["还没装齐：" + esc((u.pendingList || []).join("、") || u.reason) + "。", b("confirmUnit", "我已核对，提前发这一车", "danger")];
+    if (u.code === "unverified") return ["没查到装没装齐，自动推送已先扣住，等下一轮再查。", b("confirmUnit", "我已核实装齐，允许发送", "danger")];
+    if (u.code === "mixed") return ["这一车里有发过的旧单。请先核对是不是同一车货，再决定要不要整车再发。", b("confirmUnit", "我已核对，整车再发一次", "danger")];
+    if (u.code === "sent") return [esc((u.reason || "") + " 已发到" + u.group.name) + "。", u.canSend ? b("confirmUnit", "要重发这一车", "danger") : ""];
+    if (u.manual) return [esc(u.manual) + "。", ""];
+    if (u.code === "repost") return ["发过之后在途车牌变了，这次会补发一次。", ""];
+    if (u.refetch || !u.canSend) return [esc(u.reason) + "。", ""];
+    return null;
+  }
+  function pane(spec, list) {
+    var u = list.find(function (x) { return x.id === S.open; });
+    if (!u) return '<aside class="pane idle" aria-label="车辆详情"><p>点表格任意一行，<br>这里显示群消息和判定依据。</p><p class="s">↑ ↓ 切换上一辆、下一辆，Esc 关闭</p></aside>';
+    var act = actions(u), draft = S.drafts[u.id], lost = S.lost[u.id], lock = !u.canSend;
+    var h = '<aside class="pane" data-scr="pane" aria-label="车辆详情"><div class="ph"><span class="pt">' + esc(spec.paneTitle(u)) + "</span>" + tag(u)
+      + '<span class="grow"></span><button class="sb" data-a="closePane" aria-label="关闭详情">关闭</button></div><div class="s">' + esc(spec.paneSub(u)) + "</div>";
+    if (act) h += '<div class="act ' + (S.moved[u.id] || u.hasSent ? "red" : "") + '"><span>' + act[0] + "</span>" + (act[1] ? '<div class="row">' + act[1] + "</div>" : "") + "</div>";
+    if (spec.paneTop) h += spec.paneTop(u);
+    if (u.message) {
+      h += '<label class="h3" for="umsg">群消息<small>' + (lock ? "现在不能发，这是按当前数据预排的" : draft ? "已手改，会原样带进群发预览" : "可以直接改字") + "</small></label>"
+        + '<textarea id="umsg" class="box" data-f="umsg" data-v="' + esc(u.id) + '" rows="' + C.lines(textOf(u)) + '"' + (lock ? " readonly" : "") + ">" + esc(textOf(u)) + "</textarea>"
+        + '<div class="row"><button class="sb" data-a="copyUnit" data-v="' + esc(u.id) + '">复制</button><button class="sb" id="umsgReset" data-a="undoDraft" data-v="' + esc(u.id) + '"'
+        + (draft ? "" : " hidden") + '>恢复原文</button><span class="grow"></span><span class="s' + (u.group.bound ? "" : " warn-t") + '">发到：' + esc(u.group.name) + (u.group.bound ? "" : "（未绑定）") + "</span></div>";
+      if (lost != null) h += '<div class="act"><span>数据更新后原文变了，之前手改的内容没有套用。</span><details><summary>看之前改的内容</summary><div class="old">' + esc(lost)
+        + '</div></details><div class="row"><button class="b" data-a="reuseDraft" data-v="' + esc(u.id) + '">核对过，继续用它</button><button class="b" data-a="dropLost" data-v="' + esc(u.id) + '">不用了</button></div></div>';
+    } else h += '<p class="s">还没发车，发车后才有群消息。</p>';
+    h += '<div class="h3">逐条判定</div><ul class="checks">' + u.checks.map(function (c) {
+      return '<li class="' + c.state + '"><i aria-hidden="true">' + { ok: "✓", no: "✕", warn: "!" }[c.state] + "</i><b>" + esc(c.title) + "</b><span>" + esc(c.detail) + "</span></li>";
+    }).join("") + "</ul>";
+    if (u.fallbackName) h += '<button class="lk" data-a="unitAlias" data-v="' + esc(u.id) + '">维护仓库简称</button>';
+    return h + (spec.paneMore ? spec.paneMore(u) : "") + "</aside>";
+  }
+
+  // ---------- 整页 ----------
+  function currentView(spec, s) {
+    var views = spec.views[s.tab] || [];
+    return s.view[s.tab] || (views[0] && views[0][0]) || "car";
+  }
+  function render(p) {
+    var spec = specs[p], s = stateOf(p), data = S[p];
+    if (!data) return C.wait();
+    // 绿色栏会随提示变高，右侧详情和 ↑↓ 切车要避开它
+    requestAnimationFrame(function () {
+      var bar = document.getElementById("useBar");
+      if (bar) bar.parentNode.style.setProperty("--use", bar.offsetHeight + "px");
+    });
+    var list = visible(p, s.tab), all = pageUnits(p, s.tab), view = currentView(spec, s), views = spec.views[s.tab] || [];
+    var h = '<div class="bd ' + s.tab + '"><header class="head"><div class="ttl"><h1>' + esc(spec.title) + '</h1><span class="s">' + esc(C.whenText(C.metaOf(p))) + "</span></div>"
+      + '<div class="row"><a class="sb" href="' + spec.url + '" target="_blank" rel="noopener noreferrer">打开平台网站 ↗</a><button class="sb" data-a="dir" data-v="'
+      + esc(S.records && S.records.exportDirs[p]) + '">打开导出目录</button></div></header>' + fetchBand(spec, s);
+    if (S.ovErr) h += '<div class="strip" role="alert">群发记录读取失败，暂不能预览。' + esc(S.ovErr) + "</div>";
+    if (spec.tabs.length > 1) h += '<div class="btabs" role="tablist">' + spec.tabs.map(function (t) {
+      var us = pageUnits(p, t.key), ok = us.filter(function (u) { return u.code === "ready" || u.code === "repost"; }).length, on = us.filter(function (u) { return S.sel[u.id]; }).length;
+      return '<button role="tab" class="' + t.key + '" data-a="boardTab" data-v="' + t.key + '" aria-selected="' + (t.key === s.tab) + '">' + t.name
+        + "<small>" + us.length + " " + t.unit + " · 可发 " + ok + (on ? " · 已勾 " + on : "") + "</small></button>";
+    }).join("") + '<span class="s">取一次数，两边各用各的规则，勾选合并计算</span></div>';
+    h += rulesBand(spec, s) + filterBand(spec, s) + useBar(spec, s, list);
+    var tools = (views.length > 1 ? C.vseg("boardView", views, view) : "") + (spec.tools ? spec.tools(s, view) : "")
+      + '<span class="grow"></span><span class="s">' + (list.length === all.length ? "共 " : "筛出 ") + "<b>" + list.length + "</b> " + spec.tabs.find(function (t) { return t.key === s.tab; }).unit
+      + (list.length === all.length ? "" : " / 共 " + all.length) + "　" + num(VM.sum(list, "qty"), 0) + (p === "hengan" ? " 件" : " 台") + "　" + num(VM.sum(list, "volume"), 4) + " 方　" + num(VM.sum(list, "gross"), 3) + " 吨</span>";
+    h += '<div class="work' + (S.open && list.some(function (u) { return u.id === S.open; }) ? " has" : "") + '"><section class="tbl"><div class="row tools">' + tools + "</div>";
+    if (!list.length) h += '<p class="blank">' + (data.empty ? "选好日期和" + spec.sourceWord + "，点「" + esc(spec.fetchLabel(sources(p))) + "」开始。" : all.length ? "没有符合筛选条件的车。" : "这个范围没有车。") + "</p>";
+    else {
+      var pg = C.paginate(p + s.tab + view, spec.flat && spec.flat[view] ? spec.flat[view](list) : list);
+      h += spec.table(s.tab, view, pg.rows, list) + C.pagerHtml(p + s.tab + view, pg);
+    }
+    return h + "</section>" + pane(spec, list) + "</div></div>";
+  }
+
+  // ---------- 操作 ----------
+  function open(id) {
+    if (S.open === id) return;
+    S.open = id;
+    C.render();
+  }
+  function move(by) {
+    var p = S.view, spec = specs[p], s = stateOf(p), view = currentView(spec, s), list = visible(p, s.tab);
+    var ids = list.map(function (u) { return u.id; }), next = VM.step(ids, S.open, by);
+    if (!next || next === S.open) return;
+    S.open = next;
+    if (!(spec.flat && spec.flat[view]) && S.pageSize) S.pg[p + s.tab + view] = Math.floor(ids.indexOf(next) / S.pageSize) + 1;
+    C.render();
+    var tr = [].find.call(document.querySelectorAll("tr[data-row]"), function (x) { return x.getAttribute("data-row") === next; });
+    if (tr) tr.scrollIntoView({ block: "nearest" });
+  }
+  var A = {
+    boardTab: function (v) { var s = stateOf(S.view); if (s.tab !== v) { s.tab = v; S.open = ""; C.render(); } },
+    boardView: function (v) { var s = stateOf(S.view); s.view[s.tab] = v; C.render(); },
+    rulesFold: function (v) { var s = stateOf(v); s.rules = !s.rules; store("console.rules." + v, s.rules); C.render(); },
+    ruleSee: function (v) {
+      var x = JSON.parse(v), s = stateOf(S.view), pick = {};
+      s.tab = x[0]; pick[x[1]] = x[2]; s.pick[s.tab] = pick; s.q[s.tab] = "";
+      C.resetPages(); C.render();
+    },
+    clearPick: function () { var s = stateOf(S.view); s.pick[s.tab] = {}; s.q[s.tab] = ""; C.resetPages(); C.render(); },
+    pickUnits: function (v) {
+      var p = S.view, s = stateOf(p);
+      if (v === "none") { S.sel = {}; S.moved = {}; }
+      else visible(p, s.tab).forEach(function (u) { if (u.canExport && (v === "all" || u.defaultChecked)) S.sel[u.id] = true; });
+      C.render();
+    },
+    dropHidden: function () {
+      bag(S.view).hidden.forEach(function (u) { delete S.sel[u.id]; delete S.moved[u.id]; });
+      C.render();
+    },
+    closePane: function () { S.open = ""; C.render(); },
+    confirmUnit: function (id) { var u = find(id); S.moved[id] = u.ack; S.sel[id] = true; C.render(); },
+    unconfirm: function (id) { delete S.moved[id]; delete S.sel[id]; C.render(); },
+    undoDraft: function (id) { delete S.drafts[id]; C.render(); },
+    reuseDraft: function (id) { S.drafts[id] = { base: find(id).message, text: S.lost[id] }; delete S.lost[id]; C.render(); },
+    dropLost: function (id) { delete S.lost[id]; C.render(); },
+    copyUnit: function (id) { C.copyText(textOf(find(id))); },
+    unitGot: function (id) { settle(find(id), "mark_sent"); },
+    unitNotGot: function (id) { settle(find(id), "allow_retry"); },
+    unitAlias: function (id) { var d = find(id).destination; C.newAlias(/客户$/.test(d) ? d.replace(/客户$/, "") : ""); },
+    foldAll: function (v) { stateOf(S.view).fold = { one: {}, all: v === "open" }; C.render(); },
+    foldOne: function (id) {
+      var f = stateOf(S.view).fold;
+      f.one[id] = !VM.unfolded(find(id), f); C.render();
+    },
+    exportUnits: function () {
+      var p = S.view, s = stateOf(p), b = bag(p);
+      var list = b.usable.length ? b.usable : visible(p, s.tab).filter(function (u) { return u.canExport; });
+      C.exportKeys(p, { keys: VM.exportKeys(list) });
+    },
+    previewUnits: function () { C.openConfirm(S.view, bag(S.view).send); }
+  };
+  // 合并成一条消息的几行要一起处理，否则剩下的行会变成「含已发旧单」
+  function settle(u, action) {
+    u.keys.reduce(function (job, key) { return job.then(function () { return C.resolve(u.platform, key, action, null, true); }); }, Promise.resolve())
+      .then(function () { return C.refresh(); });
+  }
+  function change(c, v, el) {
+    var p = S.view, s = has(p) && stateOf(p);
+    if (c === "unit") { if (el.checked) S.sel[v] = true; else { delete S.sel[v]; delete S.moved[v]; } }
+    else if (c === "unitPage") [].forEach.call(document.querySelectorAll('input[data-c="unit"]'), function (x) {
+      var id = x.getAttribute("data-v");
+      if (x.disabled) return;
+      if (el.checked) S.sel[id] = true; else { delete S.sel[id]; delete S.moved[id]; }
+    });
+    else if (c === "facet") { s.pick[s.tab] = VM.toggle(s.pick[s.tab] || {}, el.getAttribute("data-g"), v); C.resetPages(); }
+    else if (c === "src") s.src[v] = el.checked;
+    else if (c === "only") s.only = el.checked;
+    else return false;
+    C.render();
+    return true;
+  }
+  function field(f, value, id) {
+    if (f === "bq") { var s = stateOf(S.view); s.q[s.tab] = value; C.resetPages(); C.render(); return true; }
+    if (f !== "umsg") return false;
+    var u = find(id), was = !!S.drafts[id];
+    if (value === (u.message || "")) delete S.drafts[id]; else S.drafts[id] = { base: u.message || "", text: value };
+    document.getElementById("umsgReset").hidden = !S.drafts[id];
+    if (was !== !!S.drafts[id]) C.render();
+    return true;
+  }
+  function clickRow(e) {
+    var tr = e.target.closest("tr[data-row]");
+    if (!tr) return false;
+    var hit = { pickCell: !!e.target.closest(".pickcell"), control: !!e.target.closest("button,a,input,select,textarea,label,summary"), selection: String(window.getSelection() || "") };
+    if (VM.rowClick(hit) === "open") open(tr.getAttribute("data-row"));
+    return true;
+  }
+  function key(e) {
+    if (!has(S.view) || document.querySelector("dialog[open]") || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.key === "Escape" && S.open) {
+      if (/^(INPUT|SELECT)$/.test(e.target.tagName) && e.target.type !== "checkbox") return;
+      e.preventDefault(); A.closePane(); return;
+    }
+    if ((e.key === "ArrowDown" || e.key === "ArrowUp") && S.open) {
+      if (/^(TEXTAREA|SELECT)$/.test(e.target.tagName) || (e.target.tagName === "INPUT" && e.target.type !== "checkbox")) return;
+      e.preventDefault(); move(e.key === "ArrowDown" ? 1 : -1);
+    }
+  }
+  // 重新获取数据后调用：勾选和确认作废，手改过的字能保留就保留
+  function updated(p, before) {
+    var known = {};
+    before.concat(units(p)).forEach(function (u) { known[u.id] = true; });
+    [S.sel, S.moved].forEach(function (map) { Object.keys(map).forEach(function (id) { if (known[id]) delete map[id]; }); });
+    var mine = {}, got;
+    Object.keys(S.drafts).forEach(function (id) { if (known[id]) { mine[id] = S.drafts[id]; delete S.drafts[id]; } });
+    got = VM.reconcileDrafts(mine, units(p));
+    Object.assign(S.drafts, got.keep); Object.assign(S.lost, got.lost);
+    if (specs[p]) stateOf(p).fold = Object.assign({}, EMPTY.fold, { one: {}, all: stateOf(p).fold.all });
+  }
+
+  return { register: register, has: has, render: render, actions: A, change: change, field: field, clickRow: clickRow, key: key, updated: updated,
+    units: units, find: find, sources: sources, stateOf: stateOf, selectDefaults: selectDefaults, textOf: textOf, policy: policy,
+    ui: { tag: tag, pick: pick, row: row, cell: cell, verdict: verdict, table: table, pageBox: pageBox, orders: orders, ruleCard: ruleCard, countLink: countLink } };
+};
