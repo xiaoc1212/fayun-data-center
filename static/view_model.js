@@ -43,9 +43,13 @@
         });
       });
       want.forEach(function (v) { if (order.indexOf(v) < 0) order.push(v); });
-      return { key: g.key, label: g.label, options: order.map(function (v) {
-        return { value: v, count: count[v] || 0, on: want.indexOf(v) >= 0 };
-      }) };
+      var opts = order.map(function (v) {
+        return g.fixed
+          ? { value: v, count: count[v] || 0, on: true, fixed: true }
+          : { value: v, count: count[v] || 0, on: want.indexOf(v) >= 0 };
+      });
+      if (g.hideZero && !g.fixed) opts = opts.filter(function (o) { return o.count > 0 || o.on; });
+      return { key: g.key, label: g.label, more: !!g.more, alert: !!g.alert, fixed: !!g.fixed, fixedTip: g.fixedTip || "", options: opts };
     });
   }
   function toggle(picked, group, value) {

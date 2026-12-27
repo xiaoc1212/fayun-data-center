@@ -154,6 +154,38 @@ const tests = {
     assert.strictEqual(sim.unmatched.length, 1);
     assert.strictEqual(sim.unmatched[0].unit.id, "u3");
   },
+  "次级筛选 hideZero 只保留有数据或已勾选的项，并保留 more/alert 标记"() {
+    const gs = [
+      { key: "code", label: "能不能发", options: ["可发", "未齐套", "已发送"], values: u => [u.label] },
+      { key: "note", label: "需要留意", more: true, alert: true, hideZero: true,
+        options: ["含已发的单", "简称未命中", "消息已手改"], values: u => u.id === "a" ? ["简称未命中"] : [] },
+    ];
+    const [main, note] = VM.facets(units, gs, { note: ["消息已手改"] }, "");
+    assert.strictEqual(main.more, false);
+    assert.strictEqual(main.options.length, 4);
+    assert.strictEqual(note.more, true);
+    assert.strictEqual(note.alert, true);
+    assert.deepStrictEqual(note.options.map(o => [o.value, o.count, o.on]), [["简称未命中", 1, false], ["消息已手改", 0, true]]);
+  },
+  "固定筛选行 fixed 默认全部勾选锁定且保留计数与提示"() {
+    const gs = [
+      { key: "code", label: "能不能发", options: ["可发", "未齐套"], values: u => [u.label] },
+      { key: "site", label: "服务平台", fixed: true, fixedTip: "本页固定为芜湖清水业务", options: ["清水"], values: u => [u.site] },
+      { key: "group", label: "目标群", fixed: true, fixedTip: "在「分群与模拟」中调整", options: ["芜湖合肥测试"], values: () => ["芜湖合肥测试"] },
+    ];
+    const qsUnits = [unit("q1", "qingshui", "可发", "清水"), unit("q2", "qingshui", "未齐套", "清水")];
+    const [, site, group] = VM.facets(qsUnits, gs, { code: ["可发"] }, "");
+    assert.strictEqual(site.fixed, true);
+    assert.strictEqual(site.fixedTip, "本页固定为芜湖清水业务");
+    assert.deepStrictEqual(site.options, [{ value: "清水", count: 1, on: true, fixed: true }]);
+    assert.strictEqual(group.fixed, true);
+    assert.deepStrictEqual(group.options, [{ value: "芜湖合肥测试", count: 1, on: true, fixed: true }]);
+    // 即使当前 0 条数据，固定项仍保留勾选锁定
+    const [, emptySite] = VM.facets([], gs, {}, "");
+    assert.deepStrictEqual(emptySite.options, [{ value: "清水", count: 0, on: true, fixed: true }]);
+    // 固定项不放进 picked，不会误滤掉数据
+    assert.deepStrictEqual(ids(VM.filter(qsUnits, gs, { code: ["可发"] }, "")), ["q1"]);
+  },
 };
 let failed = 0;
 for (const [name, run] of Object.entries(tests)) {

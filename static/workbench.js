@@ -40,7 +40,7 @@
   };
 
   var PLAT = { annto: "安得", hengan: "恒安", konka: "敏思达" };
-  var TAB = { ready: "未发送", check: "需核对", wait: "暂不可发", sent: "已发送", show: "只读" };
+  var TAB = { ready: "可发", check: "需核对", wait: "暂不可发", sent: "已发送", show: "只读" };
   var VIEWS = ["annto", "hengan", "konka", "groups", "tasks", "records", "settings"];
 
   // ==================== 小工具 ====================
@@ -352,7 +352,7 @@
       if (a.loginState === "waiting") waiting = true;
       else if (was === "waiting") {
         finished = true;
-        if (a.loginState === "ok") say(accName(a) + "登录成功。重新查询后就能看到它的车。");
+        if (a.loginState === "ok") say(accName(a) + "登录成功。重新获取后就能看到它的车。");
         else say(accName(a) + "：" + (a.loginMessage || "没有登录成功"), true);
       }
       S.login[k] = a.loginState || "";
@@ -420,7 +420,7 @@
           + (wait ? "等你在弹出的窗口里登录" : "登录" + esc(accName(one))) + "</button>"
           : '<button class="b" data-a="setTab" data-v="acc">去登录</button>') + "</div>";
     }
-    if (g.errs.length) h += '<div class="strip" role="alert"><span class="brk"><b>上次查询有账号没查到：</b>' + esc(g.errs.join("；")) + "。重新查询后更新。</span></div>";
+    if (g.errs.length) h += '<div class="strip" role="alert"><span class="brk"><b>上次获取有账号未成功：</b>' + esc(g.errs.join("；")) + "。重新获取后更新。</span></div>";
     return h;
   }
 
@@ -434,7 +434,7 @@
     document.title = (S.view === "confirm" ? "群发预览" : { groups:"分群与模拟", records:"操作记录", tasks:"自动任务", settings:"系统设置" }[cur] || SOURCES[cur].name) + " · 发运数据中心";
     [["annto", "pillAnnto"], ["hengan", "pillHengan"], ["konka", "pillKonka"]].forEach(function (p) {
       var a = accsOf(p[0]);
-      pill(p[1], a.some(needLogin) ? "需登录" : a.some(function (x) { return x.status === "expiring"; }) ? "快到期" : "", "warn");
+      pill(p[1], a.some(needLogin) ? "需登录" : a.some(function (x) { return x.status === "expiring"; }) ? "即将过期" : "", "warn");
     });
     var m = $("modeBox");
     m.hidden = !S.ov;
@@ -452,7 +452,7 @@
         + '</button><button class="b" data-a="reread">再读一次</button></div></div>';
     }
     if (S.pending || (S.ov && S.ov.platformMeta.annto.hasBackgroundUpdate)) {
-      h += '<div class="strip info"><span><b>后台有新的查询结果。</b> 现在的列表没有动，点“同步最新结果”再更新。</span>'
+      h += '<div class="strip info"><span><b>后台有新的获取结果。</b> 现在的列表没有动，点“同步最新结果”再更新。</span>'
         + '<button class="b" data-a="sync"' + (S.busy.sync || S.view === "confirm" ? " disabled" : "") + ">同步最新结果</button></div>";
     }
     $("banners").innerHTML = h;
@@ -564,8 +564,8 @@
     return { at: m.exportedAt || m.queriedAt || "", start: m.start || "", end: m.end || "", empty: m.empty !== false };
   }
   function whenText(m) {
-    if (m.empty || !m.at) return "还没查过";
-    return String(m.start).slice(0,10) + (m.start === m.end ? "" : " 至 " + String(m.end).slice(0,10)) + " · 查询于 " + mdhm(m.at);
+    if (m.empty || !m.at) return "尚未获取";
+    return String(m.start).slice(0,10) + (m.start === m.end ? "" : " 至 " + String(m.end).slice(0,10)) + " · 获取于 " + mdhm(m.at);
   }
   function validateQuery(v) {
     var r = rangeOf(v === "init" ? "todo" : v);
@@ -646,8 +646,8 @@
     var cs = cfCards(), n = cs.length, nF = cs.filter(function (c) { return c.early || (!f.personal && flagOf(c)); }).length;
     var unk = cs.filter(function (c) { return c.out === "unknown"; }).length, fail = cs.filter(function (c) { return c.out === "fail"; }).length;
     var title = !f.done ? "核对 " + n + " 条消息，" + (f.personal ? "发给个人" : "发到 " + f.groups.length + " 个群")
-      : f.personal ? (fail ? "没有全部发给个人" : "已发给个人") : [unk ? unk + " 条结果不明" : "", fail ? fail + " 条没发出去" : ""].filter(Boolean).join("，") || "全部送达";
-    var h = '<header class="head"><div><button class="lk" data-a="go" data-v="' + f.source + '"' + (f.busy ? " disabled" : "") + ">返回查询结果</button><h1>" + title + "</h1></div>";
+      : f.personal ? (fail ? "部分未发给个人" : "已发给个人") : [unk ? unk + " 条结果不明" : "", fail ? fail + " 条发送失败" : ""].filter(Boolean).join("，") || "全部发送成功";
+    var h = '<header class="head"><div><button class="lk" data-a="go" data-v="' + f.source + '"' + (f.busy ? " disabled" : "") + ">返回列表</button><h1>" + title + "</h1></div>";
     if (!f.done && n) {
       h += '<div class="row" style="gap:10px 16px">' + seg("cfTo", [["group", "发到群"], ["me", "发给个人"]], f.personal ? "me" : "group", "发送方式") + (f.personal ? meTarget() : "")
         + (nF ? '<label class="ck red"><input type="checkbox" data-c="ack" id="ack"' + (f.ack ? " checked" : "") + ">已核对，确认发送标红的 " + nF + " 条</label>" : "")
@@ -661,7 +661,7 @@
     else if (f.busy) h += '<div class="strip info"><span>一条一条发，每条隔几秒。发完会在这里显示每辆车的结果，请先不要关掉页面。</span></div>';
     else if (f.personal) h += '<div class="strip info"><span>发给个人不算已发送，也不写 Excel；安得和恒安均支持带上手改后的文字。</span></div>';
     else if (f.test) h += '<div class="strip info"><span>测试模式 · 仅可预览，实际发送已锁定。</span></div>';
-    if (!n) return h + '<p class="card blank">没有要发的车了，返回查询结果重新选。</p>';
+    if (!n) return h + '<p class="card blank">没有要发的车了，返回列表重新选。</p>';
 
     return h + '<div class="gps">' + f.groups.map(function (g, gi) {
       if (!g.cards.length) return "";
@@ -670,7 +670,7 @@
         + (g.chatId || f.personal || f.done ? "" : '<p class="warn-t" style="margin:-6px 0 12px">' + esc(g.routeWarn || "这个群还没绑定") + "</p>")
         + '<div class="cards">' + g.cards.map(function (c, ci) {
           var fl = flagOf(c), red = !f.done && (!f.personal || c.early) && fl, id = gi + "-" + ci;
-          var res = f.done ? { sent: ["sent", f.personal ? "已发给个人" : "已送达"], unknown: ["check", "结果不明"], back: ["ready", "已放回可发送"], fail: ["red", f.personal ? "可能没收到" : "没发出去"] }[c.out]
+          var res = f.done ? { sent: ["sent", f.personal ? "已发给个人" : "已发送"], unknown: ["check", "结果不明"], back: ["ready", "已放回可发"], fail: ["red", "发送失败"] }[c.out]
             : fl ? ["red", fl] : S.drafts[c.unit] ? ["check", "已手改"] : ["", c.site];
           var b = '<div class="msg' + (red ? " red" : c.out === "unknown" ? " unk" : "") + '"><div class="row between"><span class="pl">' + esc(c.plate) + '</span><span class="st ' + res[0] + '" style="font-size:12px">' + esc(res[1]) + "</span></div>";
           if (!f.done) {
@@ -679,7 +679,7 @@
             b += '<textarea class="box sm" id="c-' + id + '" data-f="card" data-v="' + id + '" aria-label="' + esc(c.plate) + ' 的消息" rows="' + lines(c.text) + '"' + (f.busy ? " readonly" : "") + ">" + esc(c.text) + "</textarea>"
               + '<button class="lk" style="align-self:flex-start" data-a="drop" data-v="' + id + '"' + (f.busy ? " disabled" : "") + ">这辆先不发</button>";
           } else if (c.out === "unknown") {
-            b += '<span class="warn-t">企业微信没有回应，不知道群里有没有收到。请到群里看一眼再选。</span><div class="row"><button class="b" data-a="cfGot" data-v="' + id + '">群里有，记为已发</button><button class="b" data-a="cfNot" data-v="' + id + '">群里没有，放回可发送</button></div>';
+            b += '<span class="warn-t">企业微信没有回应，不知道群里有没有收到。请到群里看一眼再选。</span><div class="row"><button class="b" data-a="cfGot" data-v="' + id + '">群里有，记为已发</button><button class="b" data-a="cfNot" data-v="' + id + '">群里没有，放回可发</button></div>';
           } else if (c.err) b += '<span class="s brk">' + esc(c.err) + "</span>";
           return b + "</div>";
         }).join("") + "</div></section>";
@@ -897,7 +897,7 @@
   }
 
   // ==================== 记录与 Excel ====================
-  var OUT = { sent: ["sent", "已送达"], failed: ["red", "没发出去"], uncertain: ["check", "结果不明"], sending: ["", "发送中"], confirmed_sent: ["sent", "人工确认已发"], confirmed_retry: ["", "群里没收到，已放回"] };
+  var OUT = { sent: ["sent", "已发送"], failed: ["red", "发送失败"], uncertain: ["check", "结果不明"], sending: ["", "发送中"], confirmed_sent: ["sent", "人工标为已发"], confirmed_retry: ["", "已放回可发"] };
   function size(n) { return n > 1048576 ? num(n / 1048576, 1) + " MB" : Math.max(1, Math.round((n || 0) / 1024)) + " KB"; }
   function vRecords() {
     var r = S.records, h = '<header class="head"><h1>操作记录</h1><button class="b" data-a="reread">刷新</button></header>';
@@ -933,7 +933,7 @@
   }
 
   function sAcc() {
-    var ST = { online: ["sent", "正常"], expiring: ["check", "快到期"], expired: ["red", "需登录"], nologin: ["red", "未登录"] };
+    var ST = { online: ["sent", "在线"], expiring: ["check", "即将过期"], expired: ["red", "已过期"], nologin: ["red", "未登录"] };
     return '<section class="card"><div class="bar"><h2>7 个账号</h2><div class="row"><button class="b1" data-a="checkAll"' + (S.busy.check ? " disabled" : "") + ">" + (S.busy.check ? "并发检测中…" : "全部检测一次") + "</button>"
       + (S.busy.check ? '<button class="b-stop" data-a="cancelJobs" data-v="accounts">中止检测</button>' : "") + "</div></div>"
       + table("acc", 940, [["平台", 10], ["账号 / 备注", 19], ["状态", 9], ["实际登录与说明", 33], ["操作", 29]], (S.accounts || []).map(function (a) {
@@ -942,6 +942,7 @@
         if (!w && a.status === "online" && /尚未登录/.test(t)) t = "在线";
         var who = a.loginUser ? '<div class="acc-who">登录人：' + esc(a.loginUser) + "</div>" : "";
         var cleanDetail = a.loginUser ? String(t || "").replace("已登录：" + a.loginUser + " · ", "").replace("已登录：" + a.loginUser, "") : t;
+        if (!w && who && (cleanDetail === "在线" || cleanDetail === "即将过期")) cleanDetail = "";
         var expireMeta = a.expireAt ? "到期 " + mdhm(a.expireAt) : (a.status === "online" ? "平台未提供到期时间" : "");
         return "<tr><td>" + esc(a.platformLabel || PLAT[a.platform] || a.platform) + "</td><td><b>" + esc(a.name) + "</b>"
           + (a.remark && a.defaultName && a.remark !== a.defaultName ? ' <span class="s">(' + esc(a.defaultName) + ")</span>" : "")
@@ -1016,13 +1017,14 @@
       var bound = !!String(r.chatId || "").trim();
       var gname = String(r.groupName || "").trim();
       var pickedCnt = pool.filter(function (s) { return own.owners[s.key] === i; }).length + extras.length;
+      var siteWord = { annto: "中心", hengan: "基地", konka: "业务" }[plat] || "站点";
       return '<article class="card grp-card">'
         + '<div class="grp-hd"><input class="in grp-name" id="rt-' + i + '-groupName" data-rt="' + i + '" data-k="groupName" aria-label="群名" placeholder="输入群名，如 华东群" value="' + esc(r.groupName) + '">'
         + '<select class="in grp-plat" id="rt-' + i + '-platform" data-rt="' + i + '" data-k="platform" aria-label="平台">'
         + platOpts.map(function (p) { return '<option value="' + p[0] + '"' + (plat === p[0] ? " selected" : "") + ">" + p[1] + "</option>"; }).join("")
         + '</select><span class="st ' + (bound ? "sent" : "check") + '">' + (bound ? "已绑定" : "未绑定") + "</span>"
         + '<button class="lk bad-t" data-a="rtDel" data-v="' + i + '">删除</button></div>'
-        + '<div class="grp-sec"><span class="s">负责的中心（已选 ' + pickedCnt + ' 个' + (r.isDefault ? " · 含兜底" : "") + '）</span>'
+        + '<div class="grp-sec"><span class="s">负责的' + siteWord + "（已选 " + pickedCnt + " 个" + (r.isDefault ? " · 含兜底" : "") + "）</span>"
         + '<div class="site-pool">' + pool.map(function (s) {
           var owner = own.owners[s.key], mine = owner === i, taken = owner >= 0 && !mine;
           return '<button type="button" class="site-chip' + (mine ? " on" : taken ? " taken" : "") + '" data-a="rtSite" data-v="' + i + "|" + esc(s.key) + '"'
@@ -1059,9 +1061,9 @@
     };
 
     h += '<section class="card pad col sim-box"><div class="row between"><div><h2>模拟发群预览' + (S.ov && S.ov.testMode ? ' <span class="mini">测试模式 · 不会真发</span>' : "") + '</h2>'
-      + '<div class="s">基于当前已拉取的数据（安得 ' + B.units("annto").length + " 辆 · 恒安 " + B.units("hengan").length + " 趟），实时模拟各个群会收到的消息。</div></div>"
+      + '<div class="s">基于当前已获取的数据（安得 ' + B.units("annto").length + " 车 · 恒安 " + B.units("hengan").length + " 趟），实时模拟各个群会收到的消息。</div></div>"
       + '<div class="vseg" role="group" aria-label="模拟范围">'
-      + [["all", "全部 " + totAll], ["ready", "本次将发 " + totReady], ["held", "暂扣留/未发车 " + totHeld], ["sent", "已发送 " + totSent]].map(function (t) {
+      + [["all", "全部 " + totAll], ["ready", "可发 " + totReady], ["held", "暂不可发 " + totHeld], ["sent", "已发送 " + totSent]].map(function (t) {
         return '<button data-a="simScope" data-v="' + t[0] + '" aria-pressed="' + (S.simScope === t[0]) + '">' + t[1] + "</button>";
       }).join("") + "</div></div>";
 
@@ -1096,7 +1098,7 @@
       var showGroups = sim.groups.filter(function (g) { return S.simGroup === "all" || String(S.simGroup) === String(g.index); });
       h += '<div class="sim-grid">' + showGroups.map(function (g) {
         return '<section class="sim-card"><div class="sim-hd"><div><b>' + esc(g.groupName) + '</b> <span class="mini">' + esc(platLbl[g.platform] || "全部") + "</span>"
-          + (g.bound ? "" : ' <span class="warn-t s">未绑定</span>') + '</div><div class="s">将发 <b>' + g.readyCount + "</b> · 扣留 " + g.heldCount + " · 已发 " + g.sentCount + "</div></div>"
+          + (g.bound ? "" : ' <span class="warn-t s">未绑定</span>') + '</div><div class="s">可发 <b>' + g.readyCount + "</b> · 暂不可发 " + g.heldCount + " · 已发送 " + g.sentCount + "</div></div>"
           + renderEntries(g.items) + "</section>";
       }).join("");
       if (sim.unmatched.length && (S.simGroup === "all" || S.simGroup === "unmatched")) {
@@ -1180,27 +1182,27 @@
     var I = S.init, ps = ["annto", "hengan"], miss = [];
     ps.forEach(function (p) {
       if (!I.plats[p]) return;
-      if (metaOf(p).empty) miss.push(PLAT[p] + "还没查过");
-      else if (p === "annto" && S.annto && S.annto.coverageComplete === false) miss.push("安得账号尚未查全");
+      if (metaOf(p).empty) miss.push(PLAT[p] + "尚未获取");
+      else if (p === "annto" && S.annto && S.annto.coverageComplete === false) miss.push("安得账号尚未获取完整");
       else if (p === "hengan" && S.hengan && (S.hengan.coverageComplete === false ||
-          (S.hengan.coverageComplete == null && (S.hengan.baseKeys || []).length))) miss.push("恒安基地尚未查全");
+          (S.hengan.coverageComplete == null && (S.hengan.baseKeys || []).length))) miss.push("恒安基地尚未获取完整");
       var g = gaps(p);
-      g.bad.forEach(function (a) { miss.push(accName(a) + "没登录"); });
+      g.bad.forEach(function (a) { miss.push(accName(a) + "未登录"); });
       g.errs.forEach(function (e) { miss.push(e); });
     });
-    var h = '<section class="card pad col" style="gap:16px;max-width:900px"><div><h2 style="font-size:17px;margin-bottom:4px">切换初始化</h2><div>换到这台电脑接管时用一次：把之前已经发车的记为“已发”，不发群。这样启用后不会把旧车再发一遍。</div></div>';
-    var gapBox = miss.length ? '<div class="alert"><span><b>有车会漏标：</b>' + esc(miss.join("；")) + '。请确认登录后查询全部账号，避免漏标或重发。</span><div class="row"><button class="b" data-a="setTab" data-v="acc">去登录</button></div></div>' : "";
+    var h = '<section class="card pad col" style="gap:16px;max-width:900px"><div><h2 style="font-size:17px;margin-bottom:4px">切换初始化</h2><div>换到这台电脑接管时用一次：把之前已经发车的记为“已发送”，不发群。这样启用后不会把旧车再发一遍。</div></div>';
+    var gapBox = miss.length ? '<div class="alert"><span><b>有车会漏标：</b>' + esc(miss.join("；")) + '。请确认登录后获取全部账号，避免漏标或重发。</span><div class="row"><button class="b" data-a="setTab" data-v="acc">去登录</button></div></div>' : "";
     if (corrupt()) return h + '<div class="alert">发送记录读不出来，恢复之后才能做切换初始化。</div></section>';
     if (I.step === 0) {
-      h += '<div><b>只会标记已经查出来的车</b><p>同事最近几天发过的车都要先查出来，没查到的日期不会标记。</p></div>' + ps.map(function (p) {
+      h += '<div><b>只会标记已经获取到的车</b><p>同事最近几天发过的车都要先获取出来，没获取到的日期不会标记。</p></div>' + ps.map(function (p) {
         return '<label class="ck"><input type="checkbox" data-c="initPlat" data-v="' + p + '" id="ip-' + p + '"' + (I.plats[p] ? " checked" : "") + ">" + PLAT[p] + '<span class="s">' + esc(whenText(metaOf(p))) + "</span></label>";
-      }).join("") + gapBox + '<div class="row"><button class="b" data-a="initQuery" data-v="3"' + (S.busy.query ? " disabled" : "") + ">" + (S.busy.query ? "查询中…" : "查近 3 天") + '</button><button class="b" data-a="initQuery" data-v="7"' + (S.busy.query ? " disabled" : "") + '>查近 7 天</button><button class="b1" data-a="initLook"' + (I.plats.annto || I.plats.hengan ? "" : " disabled") + ">先看会标记哪些车</button></div>";
+      }).join("") + gapBox + '<div class="row"><button class="b" data-a="initQuery" data-v="3"' + (S.busy.query ? " disabled" : "") + ">" + (S.busy.query ? "获取中…" : "获取近 3 天") + '</button><button class="b" data-a="initQuery" data-v="7"' + (S.busy.query ? " disabled" : "") + '>获取近 7 天</button><button class="b1" data-a="initLook"' + (I.plats.annto || I.plats.hengan ? "" : " disabled") + ">先看会标记哪些车</button></div>";
     } else if (I.step === 1) {
       var rows = initRows(), held = rows.filter(function (v) { return v.x.isHeld; }).length;
-      h += "<div><b>会把 " + rows.length + ' 辆记为已发</b><span style="color:#56626A">，还没发车的不动，发车后照常处理。</span></div>'
-        + (held ? '<div class="alert">其中 ' + held + " 辆安得的车还没齐套。标记后剩下的单装车了也不会自动发，需要的话请到“已发送”里重发。</div>" : "") + gapBox
+      h += "<div><b>会把 " + rows.length + ' 车记为已发送</b><span style="color:#56626A">，还没发车的不动，发车后照常处理。</span></div>'
+        + (held ? '<div class="alert">其中 ' + held + " 车安得记录未齐套。标记后剩下的单装车了也不会自动发，需要的话请到“已发送”里重发。</div>" : "") + gapBox
         + (rows.length ? '<div class="inner scroll" data-scr="initBox">' + table("init", 560, [["车牌", 22], ["平台 / 发货地", 38], ["发车", 18], ["现在的状态", 22]], rows.map(function (v) {
-          return '<tr><td class="pl">' + esc(v.x.plate) + "</td><td>" + esc(v.x.platform === "annto" ? "安得" + v.x.accountName + "，" + v.x.site : "恒安，" + v.x.site) + '</td><td class="w">' + esc(mdhm(v.x.time)) + '</td><td class="' + (v.x.isHeld ? "warn-t" : "") + '">' + (v.x.isHeld ? "没齐套" : esc(v.tag)) + "</td></tr>";
+          return '<tr><td class="pl">' + esc(v.x.plate) + "</td><td>" + esc(v.x.platform === "annto" ? "安得" + v.x.accountName + "，" + v.x.site : "恒安，" + v.x.site) + '</td><td class="w">' + esc(mdhm(v.x.time)) + '</td><td class="' + (v.x.isHeld ? "warn-t" : "") + '">' + (v.x.isHeld ? "未齐套" : esc(v.tag)) + "</td></tr>";
         })) + "</div>" : "")
         + check("initStop", false, "同事那台电脑已经停止发送", 'data-draw="1"') + (miss.length ? check("initMiss", false, "我知道上面这些账号的旧车没有标记", 'data-draw="1"') : "")
         + '<div class="row"><button class="b1" data-a="initGo"' + (rows.length && fv("initStop") && (!miss.length || fv("initMiss")) && !S.busy.init ? "" : " disabled") + ">" + (S.busy.init ? "标记中…" : "记为已发，不发群") + '</button><button class="b" data-a="initBack">返回</button></div>';
@@ -1227,7 +1229,7 @@
       }).concat(['<tr><td>简称规则</td><td class="n">' + p.customRules.incoming + '</td><td class="n">' + (p.customRules.added == null ? "导入时去重" : p.customRules.added) + '</td><td class="n">0</td></tr>'])) + "</div>"
         + (p.dryRun ? '<div class="row"><button class="b1" data-a="impGo"' + (S.busy.imp ? " disabled" : "") + '>确认导入</button><span class="s">只会合并，不会冲掉这台电脑已有的记录；导入前会自动备份。</span></div>' : '<div class="done">' + esc(p.message) + "</div>");
     }
-    h += '</section><section class="card pad col"><h2>清空页面上的查询结果</h2><p>只清空页面缓存，不影响发送记录、Excel 和登录状态。</p><div class="row">' + ["annto", "hengan", "konka"].map(function (x) {
+    h += '</section><section class="card pad col"><h2>清空页面上的当前数据</h2><p>只清空页面缓存，不影响发送记录、Excel 和登录状态。</p><div class="row">' + ["annto", "hengan", "konka"].map(function (x) {
       return '<button class="b" data-a="clearView" data-v="' + x + '"' + (S.busy.query ? " disabled" : "") + ">清空" + PLAT[x] + "</button>";
     }).join("") + "</div>";
     h += '</section><section class="card pad col"><h2>Excel 存在哪里</h2><div class="brk"><b>安得</b>　' + esc(r ? r.exportDirs.annto : "") + '<div class="s">安得目录要在 config.json 的 localExportDir 里改，改完重启操作台。</div></div>'
@@ -1271,7 +1273,7 @@
         var d = entry[1], reports = d.results || d.accountResults;
         if (d.ok && reports && reports.length && !reports.some(function (r) { return r.ok; })) {
           d.ok = false;
-          d.message = "本次查询失败，已保留上次数据";
+          d.message = "本次获取失败，已保留上次数据";
         }
       });
       var good = res.filter(function (x) { return x[1].ok; });
@@ -1281,10 +1283,10 @@
         if (v === "konka") resetLocal(); else resetPages();
         good.forEach(function (x) { S.range[x[0]] = { from: r.from, to: r.to }; S.dirty[x[0]] = false; });
       }
-      var msg = (good.length ? "查完了：" + good.map(function (x) { return PLAT[x[0]] + " " + x[2] + " 行数据"; }).join("，") + "。" : "")
+      var msg = (good.length ? "获取完成：" + good.map(function (x) { return PLAT[x[0]] + " " + x[2] + " 行数据"; }).join("，") + "。" : "")
         + (cancelled.length ? "已中止：" + cancelled.map(function (x) { return PLAT[x[0]]; }).join("、") + "。" : "")
-        + bad.map(function (x) { return PLAT[x[0]] + "没查到：" + (x[1].message || "原因不明").split("\n")[0]; }).join("；");
-      say(msg || "查询结束。", bad.length > 0);
+        + bad.map(function (x) { return PLAT[x[0]] + "获取失败：" + (x[1].message || "原因不明").split("\n")[0]; }).join("；");
+      say(msg || "获取结束。", bad.length > 0);
       return refresh(good.length && v !== "init" && S.view === v ? v : "");
     });
   }
@@ -1434,7 +1436,7 @@
         if (d.cancelled) say("已中止账号检测。");
         else if (d.ok) {
           var a = (d.accounts || []).filter(function (x) { return !b.platform || (x.platform === b.platform && x.key === b.key); }), bad = a.filter(needLogin);
-          say("检测完成：" + (bad.length ? bad.map(accName).join("、") + "要登录。" : a.length === 1 ? accName(a[0]) + "正常。" : "全部正常。"), bad.length);
+          say("检测完成：" + (bad.length ? bad.map(accName).join("、") + "需登录。" : a.length === 1 ? accName(a[0]) + "在线。" : "全部在线。"), bad.length);
         } else done(d);
         refresh();
       });

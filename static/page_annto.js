@@ -29,10 +29,10 @@ window.AnntoPage = function (C, B) {
   function special() { return (S.policy && S.policy.driverSites) || ["芜湖清水基干中心"]; }
   function when(key) {
     var st = S.annto || {}, hit = (st.scopeResults || st.accountResults || []).find(function (x) { return (x.key || x.id) === key; });
-    if (st.empty || !hit) return { when: "还没取过" };
-    if (!hit.ok) return { when: "上次没取成功", warn: true };
+    if (st.empty || !hit) return { when: "尚未获取" };
+    if (!hit.ok) return { when: "上次获取失败", warn: true };
     var n = B.units("annto").filter(function (u) { return u.accountId === key; }).length;
-    return { when: C.mdhm(hit.updatedAt || st.exportedAt) + " · " + n + " 辆" };
+    return { when: C.mdhm(hit.updatedAt || st.exportedAt) + " · " + n + " 车" };
   }
   function sources() {
     return accounts().map(function (a) {
@@ -44,20 +44,45 @@ window.AnntoPage = function (C, B) {
   }
   function names(keys) { return accounts().filter(function (a) { return keys.indexOf(a.key) >= 0; }).map(function (a) { return a.name; }); }
 
-  function groupOptions() {
+  function groupOptions(tab) {
     var rs = (S.config && S.config.wecom && S.config.wecom.routes) || [];
-    return rs.filter(function (r) { var p = String(r.platform || "").trim(); return !p || p === "*" || p === "annto"; })
-      .map(function (r) { return String(r.groupName || "").trim(); }).filter(Boolean);
+    var out = [], push = function (g) { if (g && out.indexOf(g) < 0) out.push(g); };
+    if (tab === "qingshui") {
+      special().forEach(function (s) {
+        var hit = VM.matchRoute(rs, "annto", s);
+        if (hit && hit.route && hit.route.groupName) push(String(hit.route.groupName).trim());
+      });
+      B.units("annto").forEach(function (u) { if (u.page === "qingshui" && u.group && u.group.name) push(u.group.name); });
+      return out.length ? out : ["默认推送群"];
+    }
+    rs.filter(function (r) { var p = String(r.platform || "").trim(); return !p || p === "*" || p === "annto"; })
+      .forEach(function (r) { push(String(r.groupName || "").trim()); });
+    B.units("annto").forEach(function (u) { if (u.page === "normal" && u.group && u.group.name) push(u.group.name); });
+    return out.length ? out : ["默认推送群"];
   }
   function filterGroups(tab) {
-    var g = { key: "group", label: "目标群", options: groupOptions(), values: function (u) { return [(u.group && u.group.name) || "未分配群"]; } };
+    var gOpts = groupOptions(tab);
+    var grp = {
+      key: "group", label: "目标群", options: gOpts,
+      fixed: gOpts.length <= 1, fixedTip: gOpts.length <= 1 ? "在「分群与模拟」中调整" : "",
+      values: function (u) { return [(u.group && u.group.name) || "默认推送群"]; }
+    };
+    if (tab === "qingshui") {
+      var qsSites = special();
+      var siteGrp = {
+        key: "site", label: "服务平台", options: qsSites,
+        fixed: qsSites.length <= 1, fixedTip: qsSites.length <= 1 ? "本页固定范围" : "",
+        values: function (u) { return [u.site || qsSites[0] || "芜湖清水基干中心"]; }
+      };
+      return [GROUPS.qingshui[0], siteGrp, grp].concat(GROUPS.qingshui.slice(1));
+    }
     var base = (GROUPS[tab] || []).map(function (item) {
       return item.key === "site" ? Object.assign({}, item, { options: siteOptions() }) : item;
     });
-    return [base[0], g].concat(base.slice(1));
+    return base.slice(0, 2).concat([grp], base.slice(2));
   }
 
-  var NOTES = { key: "note", label: "需要留意", options: ["含已发的单", "简称未命中", "装货与在途车牌不同", "消息已手改"], values: function (u) {
+  var NOTES = { key: "note", label: "需要留意", more: true, alert: true, hideZero: true, options: ["含已发的单", "简称未命中", "装货与在途车牌不同", "消息已手改"], values: function (u) {
     return [u.hasSent && "含已发的单", u.fallbackName && "简称未命中",
       u.page === "normal" && u.transitPlate && u.plate !== u.transitPlate && "装货与在途车牌不同", S.drafts[u.id] && "消息已手改"].filter(Boolean);
   } };
@@ -65,13 +90,13 @@ window.AnntoPage = function (C, B) {
     normal: [
       { key: "code", label: "能不能发", options: ["可发", "未齐套", "齐套未核实", "待补发", "结果不明", "已发送", "未发车"], values: function (u) { return [u.label]; } },
       { key: "site", label: "服务平台", options: SITES, values: function (u) { return [u.site || "未知中心"]; } },
-      { key: "status", label: "单据状态", options: STATUS, values: function (u) { return u.statuses.map(function (x) { return x === "30" ? "未发车(30)" : x; }); } },
-      { key: "account", label: "所属账号", options: ["青佳", "智链"], values: function (u) { return [u.account]; } },
+      { key: "status", label: "单据状态", more: true, hideZero: true, options: STATUS, values: function (u) { return u.statuses.map(function (x) { return x === "30" ? "未发车(30)" : x; }); } },
+      { key: "account", label: "所属账号", more: true, options: ["青佳", "智链"], values: function (u) { return [u.account]; } },
       NOTES
     ],
     qingshui: [
-      { key: "code", label: "能不能发", options: ["可发", "没装完", "装齐未核实", "待补发", "结果不明", "已发送", "未发车", "含已发旧单"], values: function (u) { return [u.label]; } },
-      { key: "source", label: "车牌来源", options: SOURCES, values: function (u) { return u.plateSource ? [u.plateSource] : []; } },
+      { key: "code", label: "能不能发", options: ["可发", "未齐套", "齐套未核实", "待补发", "结果不明", "已发送", "未发车", "含已发旧单"], values: function (u) { return [u.label]; } },
+      { key: "source", label: "车牌来源", more: true, hideZero: true, options: SOURCES, values: function (u) { return u.plateSource ? [u.plateSource] : []; } },
       Object.assign({}, NOTES, { options: ["含已发的单", "简称未命中", "消息已手改"] })
     ]
   };
@@ -85,15 +110,15 @@ window.AnntoPage = function (C, B) {
       return us.length ? ui.countLink(tab, "code", labels, text(us.length)) : "";
     };
     var extra = {
-      "annto-ready": function () { return see(["held", "unverified"], function (n) { return n + " 辆没放行"; }); },
-      "qs-ready": function () { return see(["held", "unverified"], function (n) { return n + " 车没放行"; }); },
-      "annto-repost": function () { return see(["repost"], function (n) { return n + " 辆待补发"; }); },
+      "annto-ready": function () { return see(["held", "unverified"], function (n) { return n + " 车未放行"; }); },
+      "qs-ready": function () { return see(["held", "unverified"], function (n) { return n + " 车未放行"; }); },
+      "annto-repost": function () { return see(["repost"], function (n) { return n + " 车待补发"; }); },
       "qs-repost": function () { return see(["repost"], function (n) { return n + " 车待补发"; }); },
-      "annto-dedupe": function () { return see(["sent"], function (n) { return n + " 辆已发"; }); },
+      "annto-dedupe": function () { return see(["sent"], function (n) { return n + " 车已发送"; }); },
       "qs-mixed": function () { return see(["mixed"], function (n) { return n + " 车待核对"; }); },
       "annto-excel-only": function () {
         var n = (S.annto && S.annto.excelOnlyCount) || 0;
-        return n ? ' <button class="lk" data-a="exportExcelOnly"' + (S.busy.exporting ? " disabled" : "") + ">导出本次 " + n + " 辆</button>" : " 本次 0 辆";
+        return n ? ' <button class="lk" data-a="exportExcelOnly"' + (S.busy.exporting ? " disabled" : "") + ">导出本次 " + n + " 车</button>" : " 本次 0 车";
       }
     };
     return { title: tab === "qingshui" ? "清水规则" : "本页规则", names: list.map(function (r) { return r.title; }),
@@ -124,7 +149,7 @@ window.AnntoPage = function (C, B) {
   }
   function truckTable(rows) {
     var fold = B.stateOf("annto").fold;
-    return ui.table([[ui.pageBox(rows), 36], ["能不能发", 122], ["司机", 104], ["真实车牌", 104], ["装齐", 78], ["收货仓", 0], ["台", 50, 1], ["方", 80, 1], ["吨", 50, 1]],
+    return ui.table([[ui.pageBox(rows), 36], ["能不能发", 122], ["司机", 104], ["真实车牌", 104], ["齐套", 78], ["收货仓", 0], ["台", 50, 1], ["方", 80, 1], ["吨", 50, 1]],
       rows.map(function (u) {
         var open = VM.unfolded(u, fold), n = u.lines.length;
         var main = ui.row(u, ui.pick(u) + ui.verdict(u) + ui.cell('<b class="drv">' + esc(u.driver || "没有司机") + "</b>", esc(u.phone))
@@ -183,7 +208,7 @@ window.AnntoPage = function (C, B) {
   B.register({
     platform: "annto", title: "安得 · 数字化运营平台", url: "https://el.annto.com/#/microLsp/performance/dispatch-order", sourceWord: "账号",
     searchHint: "车牌、司机、电话、单号、仓库、地址",
-    tabs: [{ key: "normal", name: "普通中心", unit: "辆" }, { key: "qingshui", name: "芜湖清水", unit: "车" }],
+    tabs: [{ key: "normal", name: "普通中心", unit: "车" }, { key: "qingshui", name: "芜湖清水", unit: "车" }],
     views: { normal: [["car", "按车"], ["cp", "订单明细"]], qingshui: [["car", "按司机"]] },
     flat: { cp: function (list) { return list.reduce(function (a, u) { return a.concat(u.lines.map(function (x) { return { unit: u, line: x }; })); }, []); } },
     sources: sources,

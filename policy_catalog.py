@@ -27,8 +27,8 @@ def build(S):
 
     return [
         # ---- 安得 · 普通中心 ----
-        rule("annto-ready", "normal", "装齐才发",
-             "整趟 CP 都到%s才放行。查不到结果就先扣住。" % ready, "全部中心",
+        rule("annto-ready", "normal", "齐套才发",
+             "整车 CP 都到%s才放行。回查失败时先扣住。" % ready, "全部中心",
              "避免一车分几次发、方数不全。宁可晚发一轮，也不发半截车。",
              ["test_baseline.Baseline.test_hold_until_all_loaded",
               "test_full_fetch.FailClosed.test_scheduled_push_waits_for_the_next_round"],
@@ -59,9 +59,9 @@ def build(S):
              "开单时先填虚假车牌锁单，装完又会改回去；发车时司机一定是真的。",
              ["test_baseline.Baseline.test_wuhu_driver_merge_two_plates",
               "test_full_fetch.QingShui.test_truck_loaded_over_three_days_is_one_message_of_150"], {"sites": S.driver_plate_sites()}),
-        rule("qs-ready", "qingshui", "有单没装完就不发",
-             "查他近 %d 天的所有单。查不到结果就先扣住。" % S.VEHICLE_WAIT_LOOKBACK_DAYS, special,
-             "只要系统里还有他的单没装完，信息就不发，免得一车被切碎。",
+        rule("qs-ready", "qingshui", "未齐套先扣住",
+             "回查他近 %d 天的所有单，未齐套或回查失败就先扣住。" % S.VEHICLE_WAIT_LOOKBACK_DAYS, special,
+             "只要系统里还有他的单未齐套，信息就不发，免得一车被切碎。",
              ["test_baseline.Baseline.test_hold_until_all_loaded",
               "test_full_fetch.FailClosed.test_stale_driver_history_cannot_release_a_truck"],
              {"days": S.VEHICLE_WAIT_LOOKBACK_DAYS}),

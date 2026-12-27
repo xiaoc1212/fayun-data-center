@@ -46,7 +46,7 @@ class Annto(TF.Workspace):
         self.fetch("main")
         u = self.units()
         truck, waiting = u[("truck", "甲")], u[("truck", "乙")]
-        self.assertEqual((truck["code"], truck["label"], truck["volume"], len(truck["keys"])), ("held", "没装完", 120, 2))
+        self.assertEqual((truck["code"], truck["label"], truck["volume"], len(truck["keys"])), ("held", "未齐套", 120, 2))
         self.assertEqual((truck["plate"], truck["plateSource"], truck["page"]), ("皖N00009", "装货识别", "qingshui"))
         self.assertEqual([(x["cp"], x["counted"]) for x in truck["lines"]], [("Q1", True), ("Q2", True), ("Q3", False)])
         self.assertIn("120方", truck["message"])
@@ -60,7 +60,7 @@ class Annto(TF.Workspace):
                  cases.order("Q3", QS, "皖N00003", "甲", TF.kitchen(200.0), status="10", sent="", created=now))
         self.fetch("main", start=today, end=today)
         truck = self.units()[("truck", "甲")]
-        self.assertEqual((truck["code"], truck["label"], truck["readyCount"], truck["totalCount"]), ("held", "没装完", 1, 2))
+        self.assertEqual((truck["code"], truck["label"], truck["readyCount"], truck["totalCount"]), ("held", "未齐套", 1, 2))
         self.assertEqual(truck["reason"], "差 Q3 待到车")
         self.assertFalse(truck["defaultChecked"])
 
@@ -75,6 +75,24 @@ class Annto(TF.Workspace):
         self.assertEqual((truck["code"], truck["label"], truck["reason"]), ("mixed", "含已发旧单", "01-08 已发 1 张，新单 1 张"))
         self.assertEqual((truck["defaultChecked"], truck["ack"], truck["hasSent"]), (False, "resend", True))
         self.assertEqual([x["cp"] for x in truck["lines"] if x["sentAt"]], ["Q1"])
+
+    def test_unified_readiness_and_dedupe_terminology_across_normal_and_qingshui(self):
+        self.put("main",
+                 cases.order("N1", cases.HEFEI, "鲁B00001", "普通甲", TF.washer(60.0)),
+                 cases.order("Q1", QS, "皖N00001", "清水甲", TF.kitchen(60.0)))
+        with mock.patch.object(S, "fetch_vehicle_orders_bulk", side_effect=S.AnntoError("offline")), \
+                mock.patch.object(S, "_build_plate_history", side_effect=S.AnntoError("offline")):
+            self.fetch("main")
+        u = self.units()
+        normal, qs = u[("car", "普通甲")], u[("truck", "清水甲")]
+        self.assertEqual((normal["code"], normal["label"]), ("unverified", "齐套未核实"))
+        self.assertEqual((qs["code"], qs["label"]), ("unverified", "齐套未核实"))
+        for unit in (normal, qs):
+            titles = [c["title"] for c in unit["checks"]]
+            self.assertIn("整车齐套", titles)
+            self.assertIn("发送去重", titles)
+            self.assertNotIn("没发过", titles)
+            self.assertNotIn("去重", titles)
 
 
 class Hengan(unittest.TestCase):
@@ -142,6 +160,12 @@ class Hengan(unittest.TestCase):
         raw = cases.hg_order("P1", "鲁U00001", "甲", [("湖里电商成品仓（合肥）", "某路", 100, 10000, 1000)], 100, 10000, 1000, dep=DAY + " 09:00:00")
         names = self.unit(DAY + " 14:05:00", raw)["customers"]
         self.assertIn(H.customer_group("湖里电商成品仓（合肥）"), names)
+
+    def test_hengan_dedupe_check_uses_unified_title(self):
+        u = self.unit(DAY + " 14:05:00", self.order(dep=DAY + " 09:00:00"), sent=True)
+        titles = [c["title"] for c in u["checks"]]
+        self.assertIn("发送去重", titles)
+        self.assertNotIn("没发过", titles)
 
 
 if __name__ == "__main__":

@@ -14,8 +14,8 @@ window.HenganPage = function (C, B) {
     var st = S.hengan || {}, clock = C.clock().slice(0, 16), today = clock.slice(0, 10);
     return BASES.map(function (b) {
       var hit = (st.scopeResults || []).find(function (x) { return x.key === b[0]; }), us = B.units("hengan").filter(function (u) { return u.base === b[0]; });
-      if (st.empty || !hit) return { key: b[0], name: b[1], when: "还没取过" };
-      if (!hit.ok) return { key: b[0], name: b[1], when: "上次没取成功", warn: true };
+      if (st.empty || !hit) return { key: b[0], name: b[1], when: "尚未获取" };
+      if (!hit.ok) return { key: b[0], name: b[1], when: "上次获取失败", warn: true };
       // 门槛按获取那一刻判定；过点以后要重新获取，不能在页面上直接放行
       var old = us.some(function (u) { return u.refetch; }) || (hit.updatedAt.slice(0, 10) === today && hit.updatedAt.slice(0, 16) < today + " " + gate() && clock >= today + " " + gate());
       return { key: b[0], name: b[1], warn: old, when: C.mdhm(hit.updatedAt) + " · " + us.length + " 趟" + (old ? "，已过 " + gate() + " 请重取" : "") };
@@ -23,15 +23,18 @@ window.HenganPage = function (C, B) {
   }
   function groupOptions() {
     var rs = (S.config && S.config.wecom && S.config.wecom.routes) || [];
-    return rs.filter(function (r) { var p = String(r.platform || "").trim(); return !p || p === "*" || p === "hengan"; })
-      .map(function (r) { return String(r.groupName || "").trim(); }).filter(Boolean);
+    var out = [], push = function (g) { if (g && out.indexOf(g) < 0) out.push(g); };
+    rs.filter(function (r) { var p = String(r.platform || "").trim(); return !p || p === "*" || p === "hengan"; })
+      .forEach(function (r) { push(String(r.groupName || "").trim()); });
+    B.units("hengan").forEach(function (u) { if (u.group && u.group.name) push(u.group.name); });
+    return out.length ? out : ["恒安群"];
   }
   var GROUPS = [
     { key: "code", label: "能不能发", options: ["可发", "等 14:00", "等发车", "等 22:00", "当日不发", "结果不明", "已发送"], values: function (u) { return [u.label]; } },
-    { key: "logi", label: "物流状态", options: LOGI, values: function (u) { return u.statuses; } },
     { key: "base", label: "发货基地", options: ["山东基地", "上虞基地", "芜湖基地"], values: function (u) { return [fullBase(u.site)]; } },
-    { key: "amount", label: "数量来源", options: ["全部实装", "部分实装", "开单量"], values: function (u) { return [u.amount]; } },
-    { key: "note", label: "需要留意", options: ["要人工发", "只走了一部分", "消息已手改"], values: function (u) {
+    { key: "logi", label: "物流状态", more: true, hideZero: true, options: LOGI, values: function (u) { return u.statuses; } },
+    { key: "amount", label: "数量来源", more: true, hideZero: true, options: ["全部实装", "部分实装", "开单量"], values: function (u) { return [u.amount]; } },
+    { key: "note", label: "需要留意", more: true, alert: true, hideZero: true, options: ["要人工发", "只走了一部分", "消息已手改"], values: function (u) {
       return [u.manual && "要人工发", u.partial && "只走了一部分", S.drafts[u.id] && "消息已手改"].filter(Boolean);
     } }
   ];
@@ -104,8 +107,13 @@ window.HenganPage = function (C, B) {
     fetchNote: function (keys) { return keys.length && keys.length < BASES.length ? "没勾的基地保留上次结果" : "每个基地各取各的，互不影响"; },
     groups: function () {
       GROUPS[0].options[1] = "等 " + gate(); GROUPS[0].options[3] = "等 " + cutoff();
-      var g = { key: "group", label: "目标群", options: groupOptions(), values: function (u) { return [(u.group && u.group.name) || "未分配群"]; } };
-      return [GROUPS[0], g].concat(GROUPS.slice(1));
+      var gOpts = groupOptions();
+      var grp = {
+        key: "group", label: "目标群", options: gOpts,
+        fixed: gOpts.length <= 1, fixedTip: gOpts.length <= 1 ? "在「分群与模拟」中调整" : "",
+        values: function (u) { return [(u.group && u.group.name) || "恒安群"]; }
+      };
+      return GROUPS.slice(0, 2).concat([grp], GROUPS.slice(2));
     },
     rules: rules,
     table: function (tab, view, rows) { return view === "comp" ? compTable(rows) : view === "cust" ? custTable(rows) : carTable(rows); },

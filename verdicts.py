@@ -124,11 +124,11 @@ class _Annto:
         elif u["kind"] == "pending" or not rows:
             code, reason = "pending", "%s，只可导出" % ("、".join(u["statuses"]) or "还没发车")
         elif any(r.get("_unverified") for r in unsent):
-            code, reason, ack = "unverified", "没查到装没装齐，等下一轮", "early"
+            code, reason, ack = "unverified", "回查失败，齐套未核实，等下一轮", "early"
         elif any(r.get("_held") for r in unsent):
             code, ack = "held", "early"
             reason = "差 %s%s" % (pending[0].replace("（", " ").replace("）", ""), " 等 %d 张" % len(pending) if len(pending) > 1 else "") \
-                if pending else "还有单没装完"
+                if pending else "还有单未齐套"
         elif old and new:
             code, ack = "mixed", "resend"
             when = u["sentAt"] or max((x["sentAt"] for x in u["lines"]), default="")
@@ -156,25 +156,25 @@ class _Annto:
         u["readyCount"] = sum(1 for x in joined if x["ready"])
         u["totalCount"] = len(joined) + len(missing)
         if u["code"] == "unverified":
-            return _check(rule, "warn", "装齐", "回查接口失败，不知道他还有没有单没装完" if u["kind"] == "truck" else "回查接口失败，不知道这趟装没装齐")
+            return _check(rule, "warn", "整车齐套", "回查接口失败，暂无法核实是否齐套")
         if u["pendingList"]:
-            return _check(rule, "no", "装齐", "还差 %s" % _join(u["pendingList"]))
+            return _check(rule, "no", "整车齐套", "还差 %s" % _join(u["pendingList"]))
         if u["code"] == "pending":
-            return _check(rule, "no", "装齐", "还没发车")
-        return _check(rule, "ok", "装齐", "%d / %d 张都已在途或更后" % (u["readyCount"], u["totalCount"]))
+            return _check(rule, "no", "整车齐套", "尚未发车")
+        return _check(rule, "ok", "整车齐套", "%d / %d 张均已在途或更后" % (u["readyCount"], u["totalCount"]))
 
     def common_checks(self, u):
         out = [_check("annto-dedupe", *{
-            "sent": ("no", "没发过", "%s 已发到%s" % (_md(u["sentAt"]), u["group"]["name"])),
-            "mixed": ("warn", "没发过", "这一车里有 %d 张发过，请先核对是不是同一车货" % sum(1 for x in u["lines"] if x["sentAt"])),
-            "repost": ("ok", "去重", "都发过，因为改了车牌只补这一次"),
-            "uncertain": ("warn", "没发过", "上次发送超时，群里可能已经收到"),
-            "corrupt": ("warn", "没发过", "发送记录读不出来"),
-        }.get(u["code"], ("ok", "没发过", "这些 CP 都没有发过")))]
+            "sent": ("no", "发送去重", "%s 已发到%s" % (_md(u["sentAt"]), u["group"]["name"])),
+            "mixed": ("warn", "发送去重", "这一车里有 %d 张已发过，请先核对是不是同一车货" % sum(1 for x in u["lines"] if x["sentAt"])),
+            "repost": ("ok", "发送去重", "均已发过，因改车牌补发一次"),
+            "uncertain": ("warn", "发送去重", "上次发送超时，群里可能已收到"),
+            "corrupt": ("warn", "发送去重", "发送记录读取失败"),
+        }.get(u["code"], ("ok", "发送去重", "这些 CP 均未发过")))]
         old = [x for x in u["lines"] if x["sentAt"]]
         u["hasSent"] = bool(old) and u["code"] not in ("sent", "repost")
         if u["hasSent"] and u["code"] != "mixed":
-            out[0] = _check("annto-dedupe", "warn", "没发过", "其中 %d 张发过（%s），人工发送会带上整车" % (len(old), _join(x["cp"] for x in old)))
+            out[0] = _check("annto-dedupe", "warn", "发送去重", "其中 %d 张已发过（%s），人工发送会带上整车" % (len(old), _join(x["cp"] for x in old)))
         if u["fallbackName"]:
             out.append(_check("", "warn", "仓库简称", "没有命中简称规则，目前写成「%s」" % u["destination"]))
         if not u["group"]["bound"]:
@@ -217,10 +217,6 @@ class _Annto:
         u.update(page="qingshui", plate=plate, plateSource=source, transitPlate="",
                  fixedPlate=S.clean(fix.get("plate")), fixedAt=S.clean(fix.get("manualAt")))
         self.judge(u, rows)
-        if u["code"] == "held":
-            u["label"] = "没装完"
-        if u["code"] == "unverified":
-            u["label"] = "装齐未核实"
         checks = [_check("qs-driver", "ok" if u["driver"] else "warn", "同一司机",
                          "%d 张 CP 都是%s" % (len(u["orderNos"]), u["driver"]) if u["driver"] else "没有司机姓名，按单独一车处理"),
                   self.readiness(u, "qs-ready")]
@@ -338,9 +334,9 @@ def hengan_unit(S, r, item, corrupt, now=None):
                reason if code == "before14" else "%s %s 已过" % (anchor[5:], GATE)),
         _check("hg-departed", "ok" if departed and not unit["partial"] else "warn" if departed else "no", "已实际发车",
                "%d / %d 单有发车时间%s" % (len(departed), len(orders), "，请确认另外的单是不是同车" if unit["partial"] else "")),
-        _check("", "no" if code == "sent" else "warn" if code == "uncertain" else "ok", "没发过",
+        _check("", "no" if code == "sent" else "warn" if code == "uncertain" else "ok", "发送去重",
                "%s 已发到%s" % (_md(unit["sentAt"]), unit["group"]["name"]) if code == "sent"
-               else reason if code == "uncertain" else "这趟没有发过"),
+               else reason if code == "uncertain" else "这趟未发过"),
         _check("hg-real", "ok" if unit["amount"] == "全部实装" else "warn", "数量来源",
                {"全部实装": "订单员都已回填实装量", "部分实装": "%d / %d 单已回填，其余用开单量" % (len(real), len(orders)),
                 "开单量": "还没有回填，暂用开单量"}[unit["amount"]]),

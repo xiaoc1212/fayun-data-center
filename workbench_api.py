@@ -474,7 +474,7 @@ def build_overview(S):
         elif is_uncertain:
             bucket, tag = "review", "发送超时·结果不明"
         elif r.get("_stale") or (is_held and not is_sent):
-            bucket, tag = "waiting", "账号查询失败" if r.get("_stale") else "待齐套"
+            bucket, tag = "waiting", "账号获取失败" if r.get("_stale") else "未齐套"
         elif is_unverified and not is_sent:
             bucket, tag = "waiting", "齐套未核实"
         elif is_mixed:
@@ -486,7 +486,7 @@ def build_overview(S):
         elif has_fallback:
             bucket, tag = "review", "简称兜底·建议核对"
         else:
-            bucket, tag = "ready", "可发送"
+            bucket, tag = "ready", "可发"
 
         items.append({
             "id": "annto::" + rk,
@@ -551,7 +551,7 @@ def build_overview(S):
             elif is_held or not sendable:
                 bucket, tag = "waiting", (r.get("_heldReason") or "未实际发车")[:14]
             else:
-                bucket, tag = "ready", "可发送"
+                bucket, tag = "ready", "可发"
             custs = [c.get("name") for c in (r.get("_customers") or []) if c.get("name")]
             items.append({
                 "id": "hengan::" + rk,

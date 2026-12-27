@@ -18,7 +18,7 @@ window.Board = function (C) {
   function stateOf(p) {
     var spec = specs[p], s = S.board[p];
     if (!s) {
-      s = S.board[p] = { tab: spec.tabs[0].key, view: {}, pick: {}, q: {}, src: {}, fold: { one: {}, all: null }, only: false,
+      s = S.board[p] = { tab: spec.tabs[0].key, view: {}, pick: {}, q: {}, more: {}, src: {}, fold: { one: {}, all: null }, only: false,
         rules: store("console.rules." + p) !== false };
       spec.sources().forEach(function (x) { s.src[x.key] = true; });
     }
@@ -141,24 +141,47 @@ window.Board = function (C) {
     return '<section class="band rules"><div class="rh"><h2>' + part.title + "</h2>" + btn + '</div><div class="rb">' + part.html + "</div></section>";
   }
 
-  // ---------- ② 筛选结果 ----------
+  // ---------- ② 筛选查看 ----------
+  function renderFacetRows(list) {
+    return list.map(function (g) {
+      return '<div class="g" role="group" aria-label="' + esc(g.label) + '"><span class="lbl">' + esc(g.label) + '</span><div class="opts">' + g.options.map(function (o) {
+        if (o.fixed) {
+          return '<label class="chip on fixed" title="' + esc(g.fixedTip || "本页固定选项") + '"><input type="checkbox" checked disabled>' + esc(o.value) + "<i>" + o.count + "</i></label>";
+        }
+        return '<label class="chip' + (o.on ? " on" : "") + (o.count || o.on ? "" : " zero") + '"><input type="checkbox" data-c="facet" data-g="' + esc(g.key)
+          + '" data-v="' + esc(o.value) + '"' + (o.on ? " checked" : "") + ">" + esc(o.value) + "<i>" + o.count + "</i></label>";
+      }).join("") + (g.fixed && g.fixedTip ? '<span class="s fixed-note">' + esc(g.fixedTip) + "</span>" : "") + "</div></div>";
+    }).join("");
+  }
   function filterBand(spec, s) {
     var tab = s.tab, picked = s.pick[tab] || {}, groups = VM.facets(pageUnits(spec.platform, tab), spec.groups(tab), picked, s.q[tab]);
-    return '<section class="band look"><div class="row"><h2>② 筛选结果<small>只改显示，不联网，不影响装齐判断和发群</small></h2><span class="grow"></span>'
+    var primary = groups.filter(function (g) { return !g.more; });
+    var secondary = groups.filter(function (g) { return g.more && g.options.length; });
+    var moreOpen = !!(s.more && s.more[tab]);
+    var pickedMore = secondary.reduce(function (a, g) { return a + g.options.filter(function (o) { return o.on; }).length; }, 0);
+    var alertMore = secondary.filter(function (g) { return g.alert; }).reduce(function (a, g) {
+      return a + g.options.filter(function (o) { return o.count > 0; }).length;
+    }, 0);
+    var moreBtn = "";
+    if (secondary.length) {
+      var hint = pickedMore ? "（已选 " + pickedMore + "）" : (!moreOpen && alertMore ? "（" + alertMore + " 项留意）" : "");
+      var cls = "sb" + (pickedMore ? " has-on" : (!moreOpen && alertMore ? " has-warn" : ""));
+      moreBtn = '<button class="' + cls + '" data-a="moreFilter" aria-expanded="' + moreOpen + '">'
+        + (moreOpen ? "收起更多筛选 ▴" : "更多筛选" + hint + " ▾") + "</button>";
+    }
+    return '<section class="band look"><div class="row"><h2>② 筛选查看<small>仅改表格显示，不联网，不影响齐套判断、分群规则和发群</small></h2><span class="grow"></span>'
       + '<input id="bq" class="in" type="search" data-f="bq" aria-label="在结果中搜索" placeholder="' + esc(spec.searchHint) + '" value="' + esc(s.q[tab] || "")
-      + '" title="可以一次粘贴多个单号"><button class="sb" data-a="clearPick">清除筛选</button></div><div class="fg">'
-      + groups.map(function (g) {
-        return '<div class="g" role="group" aria-label="' + esc(g.label) + '"><span class="lbl">' + esc(g.label) + '</span><div class="opts">' + g.options.map(function (o) {
-          return '<label class="chip' + (o.on ? " on" : "") + (o.count || o.on ? "" : " zero") + '"><input type="checkbox" data-c="facet" data-g="' + esc(g.key)
-            + '" data-v="' + esc(o.value) + '"' + (o.on ? " checked" : "") + ">" + esc(o.value) + "<i>" + o.count + "</i></label>";
-        }).join("") + "</div></div>";
-      }).join("") + "</div></section>";
+      + '" title="可以一次粘贴多个单号">' + moreBtn + '<button class="sb" data-a="clearPick">清除筛选</button></div><div class="fg">'
+      + renderFacetRows(primary) + "</div>"
+      + (moreOpen && secondary.length ? '<div class="fg-more">' + renderFacetRows(secondary) + "</div>" : "")
+      + "</section>";
   }
 
   // ---------- ③ 使用 ----------
   function useBar(spec, s, list) {
     var p = spec.platform, b = bag(p), n = b.usable.length, many = spec.tabs.length > 1, tabs = {};
     spec.tabs.forEach(function (t) { tabs[t.key] = t; });
+    var unitWord = (tabs[s.tab] && tabs[s.tab].unit) || "车";
     var parts = spec.tabs.filter(function (t) { return b.pages[t.key]; }).map(function (t) {
       return (many ? t.name + " " : "") + "<b>" + b.pages[t.key] + "</b> " + t.unit;
     });
@@ -172,12 +195,12 @@ window.Board = function (C) {
         : "导出 Excel · " + (n ? "已选 " + n : "当前 " + targets.length)) + "</button>"
       + '<button class="b3 big" data-a="previewUnits"' + (!b.send.length || busy || S.busy.preview ? " disabled" : "") + ">群发预览 · " + b.send.length + " 条</button></div>";
     var notes = [];
-    if (b.hidden.length) notes.push("另有 <b>" + b.hidden.length + "</b> 辆已勾但被筛掉，不会导出或发群"
-      + '<button class="sb" data-a="dropHidden">取消这 ' + b.hidden.length + " 辆勾选</button>");
-    if (b.elsewhere.length) notes.push("另一个分页勾了 <b>" + b.elsewhere.length + "</b> 辆，这次不带上");
+    if (b.hidden.length) notes.push("另有 <b>" + b.hidden.length + "</b> " + unitWord + "已勾但被筛掉，不会导出或发群"
+      + '<button class="sb" data-a="dropHidden">取消这 ' + b.hidden.length + " " + unitWord + "勾选</button>");
+    if (b.elsewhere.length) notes.push("另一个分页勾了 <b>" + b.elsewhere.length + "</b> " + unitWord + "，这次不带上");
     if (b.blocked.length) {
       var wait = b.blocked.filter(function (u) { return u.canSend; }).length, never = b.blocked.length - wait;
-      notes.push([wait ? "<b>" + wait + "</b> 辆要先点开详情确认，才能进群发预览" : "", never ? "<b>" + never + "</b> 辆现在不能发，只能导出" : ""].filter(Boolean).join("；"));
+      notes.push([wait ? "<b>" + wait + "</b> " + unitWord + "要先点开详情确认，才能进群发预览" : "", never ? "<b>" + never + "</b> " + unitWord + "现在不能发，只能导出" : ""].filter(Boolean).join("；"));
     }
     return h + (notes.length ? '<div class="row notes">' + notes.map(function (x) { return "<span>" + x + "</span>"; }).join("") + "</div>" : "") + "</section>";
   }
@@ -187,8 +210,8 @@ window.Board = function (C) {
     var b = function (a, label, cls) { return '<button class="b ' + (cls || "") + '" data-a="' + a + '" data-v="' + esc(u.id) + '">' + label + "</button>"; };
     if (S.moved[u.id]) return ["已人工确认，会进入群发预览，发送前还会再核对一次。", b("unconfirm", "撤销确认")];
     if (u.code === "uncertain") return ["上次发送时企业微信没有回应。请先到群里看有没有收到。", b("unitGot", "群里有，记为已发") + b("unitNotGot", "群里没有，允许重发")];
-    if (u.code === "held") return ["还没装齐：" + esc((u.pendingList || []).join("、") || u.reason) + "。", b("confirmUnit", "我已核对，提前发这一车", "danger")];
-    if (u.code === "unverified") return ["没查到装没装齐，自动推送已先扣住，等下一轮再查。", b("confirmUnit", "我已核实装齐，允许发送", "danger")];
+    if (u.code === "held") return ["当前未齐套：" + esc((u.pendingList || []).join("、") || u.reason) + "。", b("confirmUnit", "我已核对，提前发这一车", "danger")];
+    if (u.code === "unverified") return ["回查接口失败，齐套未核实，自动推送已先扣住，等下一轮再查。", b("confirmUnit", "我已核实齐套，允许发送", "danger")];
     if (u.code === "mixed") return ["混有发过的旧单，自动推送已拦下。是同一车货就整车再发；如果是下一趟，先在下面把旧单内容删掉再发。", b("confirmUnit", "我已核对，允许发送", "danger")];
     if (u.code === "sent") return [esc((u.reason || "") + " 已发到" + u.group.name) + "。", u.canSend ? b("confirmUnit", "要重发这一车", "danger") : ""];
     if (u.manual) return [esc(u.manual) + "。", ""];
@@ -280,8 +303,11 @@ window.Board = function (C) {
       var x = JSON.parse(v), s = stateOf(S.view), pick = {};
       if (s.tab !== x[0]) s.shut = false;
       s.tab = x[0]; pick[x[1]] = x[2]; s.pick[s.tab] = pick; s.q[s.tab] = "";
+      var gs = specs[S.view].groups(s.tab) || [];
+      if (gs.some(function (g) { return g.key === x[1] && g.more; })) s.more[s.tab] = true;
       C.resetPages(); C.render();
     },
+    moreFilter: function () { var s = stateOf(S.view); s.more[s.tab] = !s.more[s.tab]; C.render(); },
     clearPick: function () { var s = stateOf(S.view); s.pick[s.tab] = {}; s.q[s.tab] = ""; C.resetPages(); C.render(); },
     pickUnits: function (v) {
       var p = S.view, s = stateOf(p);
