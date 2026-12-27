@@ -399,21 +399,3 @@ button.lk.pl{color:#1551B5}
   .nv.site small{font-size:11px}
   .in{max-width:100%}
 }
-/* 旧安得、恒安页面还在用，改造完成后删除 */
-.nv .nm{flex:1;white-space:nowrap}
-.nv .ic,.nv .mk{flex:none;display:grid;place-items:center;width:26px;height:26px}
-.nv .mk{border-radius:6px;background:#3A505B;color:#fff;font-size:14px;font-weight:600}
-.nv[aria-current=page] .mk{background:#fff;color:#1551B5}
-.hint{padding:10px 14px;border-bottom:1px solid #E6EAEC}
-.b-local{min-height:36px;padding:0 14px;border:1px solid #1E7A5F;border-radius:6px;background:#EBF7F3;color:#12523F;font-weight:600}
-.b-local:hover:not(:disabled){background:#D8F0E7}
-.vdiv{flex:none;width:1px;height:22px;background:#D5DCE0;margin:0 4px}
-.cond-box{padding:12px 14px;background:#F6F8FA;border-bottom:1px solid #DDE2E5;display:flex;flex-direction:column;gap:10px}
-.cond-hd{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:#46525A}
-.cond-hd b{color:#1A2227;font-size:13px}
-.local-bar{padding:10px 14px;background:#FCFEFD;border-bottom:1px solid #E6EAEC;display:flex;flex-direction:column;gap:8px}
-.cond-err{padding:8px 12px;border:1px solid #E5A4A0;border-radius:6px;background:#FDECEC;color:#991B1B;font-size:13px;font-weight:500}
-.cond-warn{padding:8px 12px;border:1px solid #E2B48C;border-radius:6px;background:#FEF4E8;color:#7A3500;font-size:12px}
-.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-.split>.side{flex:1 1 340px;padding:16px}
-.minor{color:#5a697b;font-size:12px}
