@@ -599,6 +599,43 @@ class WorkbenchSafetyTests(unittest.TestCase):
             self.assertEqual(server.route_match("annto", "芜湖清水基干中心")["groupName"], "清水专群")
             self.assertEqual(server.route_match("annto", "临沂配送中心")["groupName"], "兜底群")
 
+    def test_hengan_start_login_rejects_stale_expired_localstorage_token(self):
+        """回归测试：恒安浏览器刚弹出时若 localStorage 残留已过期旧 token，不得误报成功并关窗，需等新 token 校验通过。"""
+        import time as _t
+        import hengan_accounts as HA
+        base_acc = {"key": "shandong", "name": "山东基地", "port": 9336, "status": "expired"}
+        creds = [
+            {"token": "Bearer old-expired", "userInfo": {"name": "甲", "account": "u1"}, "tenant": "T_SD", "subTenant": "T_SD"},
+            {"token": "Bearer fresh-valid", "userInfo": {"name": "甲", "account": "u1"}, "tenant": "T_SD", "subTenant": "T_SD"},
+        ]
+        check_calls = []
+
+        def fake_check(a):
+            tok = a.get("token") or ""
+            check_calls.append(tok)
+            if "old-expired" in tok:
+                a["status"] = "expired"
+                return {"ok": False, "status": "expired", "msg": "token过期"}
+            a["status"] = "online"
+            return {"ok": True, "status": "online", "msg": "在线"}
+
+        saved = []
+        with mock.patch.object(HA, "load_accounts", side_effect=lambda: {"accounts": [dict(base_acc)]}), \
+                mock.patch.object(HA, "save_accounts", side_effect=lambda d: saved.append(d["accounts"][0]["token"])), \
+                mock.patch.object(HA, "chrome_alive", return_value=True), \
+                mock.patch.object(HA, "read_cred_from_port", side_effect=lambda p: creds.pop(0) if len(creds) > 1 else creds[0]), \
+                mock.patch.object(HA, "check_account", side_effect=fake_check), \
+                mock.patch.object(HA, "cdp_base_url", return_value=""), \
+                mock.patch.object(HA.time, "sleep"):
+            HA._LOGIN.pop("shandong", None)
+            HA.start_login("shandong")
+            dl = _t.time() + 5
+            while _t.time() < dl and (HA._LOGIN.get("shandong") or {}).get("state") == "waiting":
+                _t.sleep(0.01)
+        self.assertEqual(HA._LOGIN["shandong"]["state"], "ok")
+        self.assertEqual(check_calls, ["Bearer old-expired", "Bearer fresh-valid"])
+        self.assertEqual(saved, ["Bearer fresh-valid"])
+
 
 if __name__ == "__main__":
     unittest.main()

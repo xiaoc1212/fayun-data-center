@@ -2,15 +2,31 @@
 window.AnntoPage = function (C, B) {
   "use strict";
   var S = C.S, esc = C.esc, num = C.num, ui = B.ui, VM = window.VM;
-  var SITES = ["合肥", "无锡", "武汉", "重庆", "芜湖", "滁州", "潍坊"];
+  var SITES = ["合肥基干中心", "无锡基干中心", "武汉基干中心", "重庆基干中心", "芜湖基干中心", "滁州服务中心", "潍坊配送中心"];
   var STATUS = ["待到车", "待装车", "在途", "抵达", "待签收", "完成"];
   var SOURCES = ["装货识别", "已固定车号", "30 天最多", "最大体积"];
   // 青佳账号不限中心；这里按业务习惯写明覆盖范围，清水和只写 Excel 的中心以后端配置为准
   var MAIN_SCOPE = "合肥/武汉/重庆/滁州/潍坊/芜湖/无锡自有";
 
-  function short(site) { return String(site || "").replace(/(基干|服务|配送)中心$/, "") || "未知中心"; }
+  function siteKey(site) { return String(site || "").replace(/(基干|服务|配送)中心$/, "") || "未知中心"; }
+  function siteOptions() {
+    var observed = {};
+    B.units("annto").forEach(function (u) {
+      if (u.page === "normal" && u.site) observed[siteKey(u.site)] = u.site;
+    });
+    var out = [], seen = {};
+    SITES.forEach(function (s) {
+      var real = observed[siteKey(s)] || s;
+      if (!seen[real]) { seen[real] = 1; out.push(real); }
+    });
+    Object.keys(observed).forEach(function (k) {
+      var real = observed[k];
+      if (!seen[real]) { seen[real] = 1; out.push(real); }
+    });
+    return out;
+  }
   function accounts() { return (S.policy && S.policy.anntoAccounts) || [{ key: "main", name: "青佳", sites: [], cities: [] }, { key: "zhilian", name: "智链", sites: ["无锡基干中心"], cities: [] }]; }
-  function special() { return ((S.policy && S.policy.driverSites) || ["芜湖清水基干中心"]).map(short); }
+  function special() { return (S.policy && S.policy.driverSites) || ["芜湖清水基干中心"]; }
   function when(key) {
     var st = S.annto || {}, hit = (st.scopeResults || st.accountResults || []).find(function (x) { return (x.key || x.id) === key; });
     if (st.empty || !hit) return { when: "还没取过" };
@@ -20,9 +36,9 @@ window.AnntoPage = function (C, B) {
   }
   function sources() {
     return accounts().map(function (a) {
-      var scope = a.sites.length ? "仅" + esc(a.sites.map(function (x) { return x.replace(/中心$/, ""); }).join("/")) + " · " + a.cities.length + " 城报价"
+      var scope = a.sites.length ? "仅" + esc(a.sites.join("/")) + " · " + a.cities.length + " 城报价"
         : esc(MAIN_SCOPE) + ' · <button class="star" data-a="boardTab" data-v="qingshui" title="切到芜湖清水分页">★' + esc(special().join("/")) + "</button> · "
-          + esc(((S.policy && S.policy.excelOnlySites) || ["佛山基干中心"]).map(short).join("/")) + "仅导 Excel";
+          + esc(((S.policy && S.policy.excelOnlySites) || ["佛山基干中心"]).join("/")) + "仅导 Excel";
       return Object.assign({ key: a.key, name: a.name, scope: scope }, when(a.key));
     });
   }
@@ -35,7 +51,9 @@ window.AnntoPage = function (C, B) {
   }
   function filterGroups(tab) {
     var g = { key: "group", label: "目标群", options: groupOptions(), values: function (u) { return [(u.group && u.group.name) || "未分配群"]; } };
-    var base = GROUPS[tab] || [];
+    var base = (GROUPS[tab] || []).map(function (item) {
+      return item.key === "site" ? Object.assign({}, item, { options: siteOptions() }) : item;
+    });
     return [base[0], g].concat(base.slice(1));
   }
 
@@ -46,9 +64,9 @@ window.AnntoPage = function (C, B) {
   var GROUPS = {
     normal: [
       { key: "code", label: "能不能发", options: ["可发", "未齐套", "齐套未核实", "待补发", "结果不明", "已发送", "未发车"], values: function (u) { return [u.label]; } },
-      { key: "site", label: "服务平台", options: SITES, values: function (u) { return [short(u.site)]; } },
+      { key: "site", label: "服务平台", options: SITES, values: function (u) { return [u.site || "未知中心"]; } },
       { key: "status", label: "单据状态", options: STATUS, values: function (u) { return u.statuses.map(function (x) { return x === "30" ? "未发车(30)" : x; }); } },
-      { key: "account", label: "表格只看", options: ["青佳", "智链"], values: function (u) { return [u.account]; } },
+      { key: "account", label: "所属账号", options: ["青佳", "智链"], values: function (u) { return [u.account]; } },
       NOTES
     ],
     qingshui: [
@@ -92,7 +110,7 @@ window.AnntoPage = function (C, B) {
         return ui.row(u, ui.pick(u) + ui.verdict(u)
           + (u.time ? ui.cell(esc(C.md(u.time)), esc(C.hm(u.time))) : ui.cell("未发车", "建单 " + esc(C.md(u.createdAt))))
           + ui.cell('<span class="pl">' + esc(u.plate || "没有车牌") + "</span>", esc(u.driver) + (transit ? '<div class="nw">' + transit + "</div>" : ""))
-          + ui.cell(el(short(u.site) + " → " + (u.destination || "-")), el(((u.group && u.group.name) ? "发往 " + u.group.name + " · " : "") + (u.address || ""))) + amounts(u)
+          + ui.cell(el((u.site || "未知中心") + " → " + (u.destination || "-")), el(((u.group && u.group.name) ? "发往 " + u.group.name + " · " : "") + (u.address || ""))) + amounts(u)
           + "<td>" + ui.orders(u.orderNos) + "</td>", u.kind === "pending" ? "dim" : "");
       }).join(""));
   }
@@ -101,7 +119,7 @@ window.AnntoPage = function (C, B) {
       rows.map(function (x) {
         var u = x.unit, d = x.line;
         return ui.row(u, ui.pick(u) + '<td><span class="nw">' + esc(d.cp) + "</span></td><td>" + C.docBadge(d.status) + '</td><td class="nw">' + esc(d.time ? C.mdhm(d.time) : "未发车") + "</td>"
-          + ui.cell('<span class="pl">' + esc(d.plate || "-") + "</span>", esc(u.driver)) + ui.cell(el(short(u.site) + " → " + (d.dest || "-")), el(d.address)) + amounts(d));
+          + ui.cell('<span class="pl">' + esc(d.plate || "-") + "</span>", esc(u.driver)) + ui.cell(el((u.site || "未知中心") + " → " + (d.dest || "-")), el(d.address)) + amounts(d));
       }).join(""));
   }
   function truckTable(rows) {
@@ -180,7 +198,7 @@ window.AnntoPage = function (C, B) {
     paneTitle: function (u) { return u.kind === "truck" ? u.driver || "没有司机" : u.plate || "没有车牌"; },
     paneSub: function (u) {
       return u.kind === "truck" ? (u.keys.length ? u.lines.filter(function (x) { return x.counted; }).length + " 张 CP 合成 1 条消息" + (u.since && C.md(u.since) !== C.md(u.time) ? "，" + C.md(u.since) + " 到 " + C.md(u.time) + " 装车" : "") : "还没发车")
-        : [u.driver, short(u.site), u.account].filter(Boolean).join(" · ");
+        : [u.driver, u.site || "未知中心", u.account].filter(Boolean).join(" · ");
     },
     paneTop: plateBox, paneMore: paneMore
   });

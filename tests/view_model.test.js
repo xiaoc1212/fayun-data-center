@@ -90,6 +90,12 @@ const tests = {
     assert(keys.includes("南京"));
     assert(!keys.includes("佛山"));
     assert.strictEqual(keys.filter(k => k === "滁州").length, 1);
+    // 界面展示必须用完整中心名，且实际数据里的名称覆盖默认尾缀
+    assert.strictEqual(pool.find(s => s.key === "合肥").label, "合肥基干中心");
+    assert.strictEqual(pool.find(s => s.key === "芜湖基干").label, "芜湖基干中心");
+    assert.strictEqual(pool.find(s => s.key === "芜湖清水").label, "芜湖清水基干中心");
+    assert.strictEqual(pool.find(s => s.key === "南京").label, "南京基干中心");
+    assert.strictEqual(pool.find(s => s.key === "滁州").label, "滁州基干中心");
   },
   "分群唯一归属：被别群选走的不能重选，取消旧宽词自动展开释放"() {
     const pool = VM.sitePool("annto", [], [], ["佛山基干中心"]);

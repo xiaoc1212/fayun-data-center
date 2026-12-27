@@ -114,15 +114,15 @@
   // ==================== 分群唯一归属与模拟发群 ====================
   var BASE_SITES = {
     annto: [
-      { key: "无锡", label: "无锡", full: "无锡基干中心" },
-      { key: "芜湖基干", label: "芜湖基干", full: "芜湖基干中心" },
-      { key: "芜湖清水", label: "芜湖清水", full: "芜湖清水基干中心" },
-      { key: "合肥", label: "合肥", full: "合肥基干中心" },
-      { key: "滁州", label: "滁州", full: "滁州服务中心" },
-      { key: "武汉", label: "武汉", full: "武汉基干中心" },
-      { key: "重庆", label: "重庆", full: "重庆基干中心" },
-      { key: "潍坊", label: "潍坊", full: "潍坊配送中心" },
-      { key: "临沂", label: "临沂", full: "临沂配送中心" }
+      { key: "无锡", label: "无锡基干中心", full: "无锡基干中心" },
+      { key: "芜湖基干", label: "芜湖基干中心", full: "芜湖基干中心" },
+      { key: "芜湖清水", label: "芜湖清水基干中心", full: "芜湖清水基干中心" },
+      { key: "合肥", label: "合肥基干中心", full: "合肥基干中心" },
+      { key: "滁州", label: "滁州服务中心", full: "滁州服务中心" },
+      { key: "武汉", label: "武汉基干中心", full: "武汉基干中心" },
+      { key: "重庆", label: "重庆基干中心", full: "重庆基干中心" },
+      { key: "潍坊", label: "潍坊配送中心", full: "潍坊配送中心" },
+      { key: "临沂", label: "临沂配送中心", full: "临沂配送中心" }
     ],
     hengan: [
       { key: "山东基地", label: "山东基地", full: "山东基地" },
@@ -155,10 +155,16 @@
     var s = String(raw || "").trim();
     if (!s) return null;
     if (platform === "annto") {
-      if (/芜湖清水/.test(s)) return { key: "芜湖清水", label: "芜湖清水", full: s.indexOf("中心") >= 0 ? s : "芜湖清水基干中心" };
-      if (/芜湖/.test(s)) return { key: "芜湖基干", label: "芜湖基干", full: s.indexOf("中心") >= 0 ? s : "芜湖基干中心" };
+      if (/芜湖清水/.test(s)) {
+        var qsFull = s.indexOf("中心") >= 0 ? s : "芜湖清水基干中心";
+        return { key: "芜湖清水", label: qsFull, full: qsFull };
+      }
+      if (/芜湖/.test(s)) {
+        var whFull = s.indexOf("中心") >= 0 ? s : "芜湖基干中心";
+        return { key: "芜湖基干", label: whFull, full: whFull };
+      }
       var k = s.replace(/(基干|服务|配送)中心$/, "") || s;
-      return { key: k, label: k, full: s };
+      return { key: k, label: s, full: s };
     }
     if (platform === "hengan") {
       var b = s.replace(/基地$/, "") + "基地";
@@ -181,18 +187,26 @@
     var excluded = function (obj) {
       return excl.some(function (e) { return e === obj.full || obj.full.indexOf(e) >= 0 || e.indexOf(obj.key) >= 0; });
     };
-    var out = [], seen = {};
-    function pushRaw(raw) {
+    var out = [], byKey = {};
+    function pushRaw(raw, fromData) {
       var obj = typeof raw === "string" ? normalizeSite(platform, raw) : raw;
-      if (!obj || !obj.key || seen[obj.key] || (platform === "annto" && excluded(obj))) return;
-      seen[obj.key] = 1;
-      out.push({ key: obj.key, label: obj.label, full: obj.full });
+      if (!obj || !obj.key || (platform === "annto" && excluded(obj))) return;
+      if (byKey[obj.key]) {
+        if (fromData && obj.full && (platform !== "annto" || obj.full.indexOf("中心") >= 0)) {
+          byKey[obj.key].label = obj.label;
+          byKey[obj.key].full = obj.full;
+        }
+        return;
+      }
+      var item = { key: obj.key, label: obj.label, full: obj.full };
+      byKey[obj.key] = item;
+      out.push(item);
     }
-    (BASE_SITES[platform] || []).forEach(pushRaw);
+    (BASE_SITES[platform] || []).forEach(function (x) { pushRaw(x, false); });
     (units || []).forEach(function (u) {
-      if (u && u.platform === platform && u.site) pushRaw(u.site);
+      if (u && u.platform === platform && u.site) pushRaw(u.site, true);
     });
-    if (platform === "annto") (metaSites || []).forEach(pushRaw);
+    if (platform === "annto") (metaSites || []).forEach(function (s) { pushRaw(s, true); });
     return out;
   }
 

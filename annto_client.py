@@ -755,7 +755,8 @@ READ_ANNTO_USER_JS = r"""(function () {
     var sels = [
       'header [class*="user"]', '.el-header [class*="user"]', '.ant-layout-header [class*="user"]',
       '.header-right span', '.user-name', '.username', '.el-dropdown-link', '.ant-dropdown-trigger',
-      'header span', '.el-header span', '.ant-layout-header span'
+      'header span', '.el-header span', '.ant-layout-header span',
+      '[class*="header"] span', '[class*="topbar"] span', '[class*="navbar"] span'
     ];
     for (var a = 0; a < sels.length; a++) {
       var nodes = document.querySelectorAll(sels[a]);
@@ -764,6 +765,18 @@ READ_ANNTO_USER_JS = r"""(function () {
         if (!n || (n.children && n.children.length > 2)) continue;
         var hit = ok(n.textContent);
         if (hit) return JSON.stringify({ name: hit });
+      }
+    }
+    var w = window.innerWidth || 1280;
+    var all = document.querySelectorAll('span, div, a, p, b');
+    for (var idx = 0; idx < all.length && idx < 400; idx++) {
+      var el = all[idx];
+      if (!el || el.children.length > 1) continue;
+      var txt = ok(el.textContent);
+      if (!txt) continue;
+      var rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0 && rect.top >= 0 && rect.top < 95 && rect.left > w * 0.55) {
+        return JSON.stringify({ name: txt });
       }
     }
     return '{}';
@@ -1275,6 +1288,7 @@ class AnntoAccountPool:
                 if not reused and not ensure_cdp_browser(prof, port=port, url=PAGE_URL, wait=25, skip_alive_check=True):
                     raise AnntoError("未能在端口 %d 拉起独立 Edge/Chrome 窗口" % port)
                 deadline = time.time() + int(timeout or 600)
+                valid_since = 0.0
                 while time.time() < deadline:
                     if not _cdp_alive(port, timeout=1.5):
                         with self._lock:
@@ -1285,6 +1299,12 @@ class AnntoAccountPool:
                     if res.get("ok") and res.get("cookies"):
                         new_user = _extract_annto_login_user(res["cookies"])
                         new_display = extract_annto_display_name(res.get("displayName"))
+                        if not new_display:
+                            if not valid_since:
+                                valid_since = time.time()
+                            if time.time() - valid_since < 5.0:
+                                time.sleep(0.5)
+                                continue
                         dup_acc = None
                         if new_user:
                             for other in self.enabled_accounts():

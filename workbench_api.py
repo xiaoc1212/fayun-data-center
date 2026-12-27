@@ -77,6 +77,21 @@ def _load_konka_state(S):
 
 # ---------------- 7 账号统一健康矩阵 ----------------
 
+_HEALTHY_ACC_MSGS = {"", "凭据有效", "已存凭据", "在线有效", "在线", "登录成功"}
+
+
+def _norm_account_msg(status, raw_msg):
+    """三平台账号状态文案统一口径，避免出现有的写「凭据有效」、有的写「在线有效」的歧义。"""
+    m = _clean(raw_msg)
+    if status == "online":
+        return "在线" if m in _HEALTHY_ACC_MSGS else m
+    if status == "expiring":
+        return "即将过期" if m in _HEALTHY_ACC_MSGS else m
+    if status == "nologin":
+        return m or "尚未登录"
+    return m or "登录已失效，请重新登录"
+
+
 def unified_accounts(S):
     """汇总安得(青佳/智链)、恒安(山东/上虞/芜湖)、康佳/新飞 共 7 个账号状态（不含任何密钥/令牌）。"""
     remarks = S.LEDGER.get_account_remarks() if hasattr(S.LEDGER, "get_account_remarks") else {}
@@ -108,8 +123,8 @@ def unified_accounts(S):
         remark = remarks.get(("annto", a["id"])) or ""
         login_user = _clean(a.get("loginUser"))
         login_acct = _clean(a.get("loginAccount")) or login_user
-        raw_detail = a.get("message") or ("已存凭据" if has_cookie else "尚未登录")
-        detail = ("已登录：%s · %s" % (login_user, raw_detail)) if login_user else raw_detail
+        status_msg = _norm_account_msg(status, a.get("message"))
+        detail = ("已登录：%s · %s" % (login_user, status_msg)) if login_user else status_msg
         out.append({
             "platform": "annto",
             "platformLabel": "安得",
@@ -125,6 +140,7 @@ def unified_accounts(S):
             "carriers": a.get("carriers") or [],
             "scopeText": "；".join(scope_parts) if scope_parts else "全部平台（不含佛山发群）",
             "status": status,
+            "statusText": status_msg,
             "badge": badge,
             "detail": detail,
             "expireAt": a.get("earliestExpiresAt") or "",
@@ -159,11 +175,8 @@ def unified_accounts(S):
                 login_user = "%s（%s）" % (uname, uacc)
             else:
                 login_user = uname or uacc
-            raw_detail = a.get("lastMsg") or ("尚未登录" if status == "nologin" else "")
-            if login_user:
-                detail = ("已登录：%s · %s" % (login_user, raw_detail)) if raw_detail else ("已登录：%s" % login_user)
-            else:
-                detail = raw_detail or "尚未登录"
+            status_msg = _norm_account_msg(status, a.get("lastMsg"))
+            detail = ("已登录：%s · %s" % (login_user, status_msg)) if login_user else status_msg
             id_key = ("%s|%s" % (uacc.lower(), tenant)) if uacc else ""
             out.append({
                 "platform": "hengan",
@@ -178,6 +191,7 @@ def unified_accounts(S):
                 "identityKey": id_key,
                 "scopeText": a.get("tenantName") or a["name"],
                 "status": status,
+                "statusText": status_msg,
                 "badge": badge,
                 "detail": detail,
                 "expireAt": a.get("expireAt") or "",
@@ -203,21 +217,22 @@ def unified_accounts(S):
             lacct = _clean(a.get("loginAccount"))
             scope_lbl = ("%s（%s）" % (sname, scode)) if (sname and scode) else (sname or scode)
             login_user = ("%s / %s" % (luser, scope_lbl)) if (luser and scope_lbl) else (luser or scope_lbl)
-            raw_detail = a.get("lastMsg") or ("在线有效" if status == "online" else "尚未登录")
-            detail = ("已登录：%s · %s" % (login_user, raw_detail)) if (login_user and status != "nologin") else raw_detail
+            status_msg = _norm_account_msg(status, a.get("lastMsg"))
+            detail = ("已登录：%s · %s" % (login_user, status_msg)) if (login_user and status != "nologin") else status_msg
             out.append({
                 "platform": "konka",
-                "platformLabel": "康佳/新飞",
+                "platformLabel": "敏思达",
                 "key": a["key"],
                 "name": remark or default_name,
                 "defaultName": default_name,
                 "remark": remark,
-                "fullName": "同创 TMS · " + (remark or default_name),
+                "fullName": "敏思达 · " + (remark or default_name),
                 "loginUser": login_user if status != "nologin" else "",
                 "loginAccount": lacct or scode or luser,
                 "identityKey": (scode or lacct or luser).lower() if status != "nologin" else "",
                 "scopeText": "独立账号 · 只读展示",
                 "status": status,
+                "statusText": status_msg,
                 "badge": badge,
                 "detail": detail,
                 "expireAt": "",

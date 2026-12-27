@@ -208,6 +208,62 @@ class KonkaCase(unittest.TestCase):
         got = server.sanitize_routes([{"groupName": "a", "platform": "konka"}, {"groupName": "b", "platform": "新飞"}])
         self.assertEqual([r["platform"] for r in got], ["konka", "konka"])
 
+    def test_cookie_token_capture_auto_completes_on_homepage_and_skips_expired_cookie(self):
+        """康佳/新飞重新登录：自动进首页即可直接从 Cookie 取令牌并实测通过，过期的旧 Cookie 会跳过继续等。"""
+        saved_scope = {"siteDataPermissionCode": "100002", "siteDataPermissionName": "同创"}
+        self.assertIsNone(KA.session_from_cookies([], saved_scope=saved_scope))
+        sess = KA.session_from_cookies([
+            {"name": "TOKEN_MSD_E3_msd", "value": "uuid-fresh", "domain": "tms.konka.com"},
+            {"name": "TENANT_MSD_E3_msd", "value": "1", "domain": "tms.konka.com"},
+        ], saved_scope=saved_scope)
+        self.assertEqual(sess["headers"]["Authorization"], "Bearer uuid-fresh")
+        self.assertEqual(sess["headers"]["tenantId"], "1")
+        self.assertEqual(sess["scope"], saved_scope)
+
+        # 模拟第 1 次读到旧过期 Cookie（校验报 LoginExpired），第 2 次用户登完拿到新 Cookie（校验通过）
+        cookie_seq = [
+            [{"name": "TOKEN_MSD_E3_msd", "value": "uuid-old", "domain": "tms.konka.com"},
+             {"name": "TENANT_MSD_E3_msd", "value": "1", "domain": "tms.konka.com"}],
+            [{"name": "TOKEN_MSD_E3_msd", "value": "uuid-fresh", "domain": "tms.konka.com"},
+             {"name": "TENANT_MSD_E3_msd", "value": "1", "domain": "tms.konka.com"}],
+        ]
+        idx = {"n": 0}
+
+        class FakeCDP:
+            def send(self, method, params=None):
+                if method == "Network.getAllCookies":
+                    i = min(idx["n"], len(cookie_seq) - 1)
+                    idx["n"] += 1
+                    return {"cookies": cookie_seq[i]}
+                return {}
+
+            def eval(self, expr):
+                if expr == KA.SIGNED_IN_JS:
+                    return True
+                if expr == KA.IS_404_JS:
+                    return False
+                if expr == KA.READ_HEADER_USER_JS:
+                    return json.dumps({"name": "王测试", "acct": "YG001"}, ensure_ascii=False)
+                return ""
+
+            def next_event(self, wait):
+                return None
+
+        checked = []
+
+        def validate(cand):
+            tok = cand["headers"]["Authorization"]
+            checked.append(tok)
+            if "uuid-old" in tok:
+                raise KA.LoginExpired("登录已过期")
+
+        with mock.patch.object(KA.time, "sleep"):
+            got = KA.wait_for_session(FakeCDP(), KA.time.time() + 10, saved_scope=saved_scope, validate_fn=validate)
+        self.assertIsNotNone(got)
+        self.assertEqual(got["headers"]["Authorization"], "Bearer uuid-fresh")
+        self.assertEqual(got.get("loginUser"), "王测试（YG001）")
+        self.assertEqual(checked, ["Bearer uuid-old", "Bearer uuid-fresh"])
+
 
 if __name__ == "__main__":
     unittest.main()

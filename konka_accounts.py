@@ -205,6 +205,31 @@ def _site_page(port):
     return pages[0].get("webSocketDebuggerUrl")
 
 
+def session_from_cookies(cookies, saved_scope=None, user_agent=""):
+    """直接从浏览器 Cookie（TOKEN_MSD_E3_msd / TENANT_MSD_E3_msd）组装会话，
+    适合已有 scope 的重新登录或网站自动登录停在首页的场景，无需人工逐级点菜单。"""
+    if not saved_scope:
+        return None
+    by = {}
+    for c in cookies or []:
+        dom = str(c.get("domain") or "").lstrip(".").lower()
+        if dom and "konka.com" not in dom:
+            continue
+        name = str(c.get("name") or "").strip()
+        val = str(c.get("value") or "").strip()
+        if name and val:
+            by[name] = val
+    tok = by.get("TOKEN_MSD_E3_msd") or ""
+    tid = by.get("TENANT_MSD_E3_msd") or ""
+    if not tok or not tid:
+        return None
+    auth = tok if tok.lower().startswith("bearer ") else ("Bearer " + tok)
+    keep = {"Authorization": auth, "tenantId": tid}
+    if by.get("LANG_MSD_E3_msd"):
+        keep["Langr"] = by["LANG_MSD_E3_msd"]
+    return {"headers": keep, "userAgent": user_agent or HA.UA, "scope": dict(saved_scope)}
+
+
 def session_from_request(request):
     """从页面自己发出的列表请求（运输单管理或运单管理）里取出登录信息；不是要找的请求返回 None。"""
     url = request.get("url") or ""
@@ -322,16 +347,66 @@ NAV_AND_QUERY_JS = """(function () {
 })()"""
 
 
-def wait_for_session(cdp, deadline, on_stuck=lambda: None, port=None, current_ws=None):
-    """等人登录完成，温和尝试进入「TMS → 运单管理 / 运输单管理」并点查询，截取页面自己的列表请求，
-    同时被动记录登录后页面加载的真实姓名与登录用户名（如 王震 / YG00216）。
-
-    绝不再硬跳易 404 的固定子路径；人在窗口里手动点菜单进入并查询同样能 100% 捕获。
+def wait_for_session(cdp, deadline, on_stuck=lambda: None, port=None, current_ws=None,
+                     saved_scope=None, validate_fn=None, rejected_tokens=None):
+    """等人登录完成：
+    1) 已有 scope 时，登录后（或自动登录进首页）直接从 Cookie 读取 TOKEN_MSD_E3_msd 并实测校验，
+       通过立即返回并自动关窗，跳过无效的旧过期 Cookie；
+    2) 首次登录/换号没有 scope 时，温和引导进入运输单/运单列表并截取列表请求。
+    同时捕获登录后页面右上角的真实姓名与登录用户名。
     """
     cdp.send("Network.enable")
     signed_at, last_nav, stuck = 0, 0, False
     cand_user_reqs = {}  # requestId -> url
     captured_name, captured_acct = "", ""
+    rejected = rejected_tokens if rejected_tokens is not None else set()
+
+    def _read_dom_identity():
+        nonlocal captured_name, captured_acct
+        try:
+            raw_dom = cdp.eval(READ_HEADER_USER_JS)
+            if raw_dom:
+                d = json.loads(raw_dom)
+                if d.get("name") and not captured_name:
+                    captured_name = str(d["name"]).strip()
+                if d.get("acct") and not captured_acct:
+                    captured_acct = str(d["acct"]).strip()
+        except Exception:
+            pass
+
+    def _try_cookie_capture():
+        if not saved_scope or not validate_fn:
+            return None
+        try:
+            allc = (cdp.send("Network.getAllCookies") or {}).get("cookies") or []
+        except Exception:
+            return None
+        cand = session_from_cookies(allc, saved_scope=saved_scope)
+        if not cand:
+            return None
+        auth = cand["headers"]["Authorization"]
+        if auth in rejected:
+            return None
+        try:
+            validate_fn(cand)
+        except LoginExpired:
+            rejected.add(auth)
+            return None
+        except Exception:
+            return None
+        # 校验通过：最多等 2 秒让顶部姓名渲染出来再返回
+        wait_until = time.time() + 2.0
+        while not (captured_name and captured_acct) and time.time() < wait_until:
+            _read_dom_identity()
+            if captured_name or captured_acct:
+                break
+            time.sleep(0.35)
+        lu = format_login_user(captured_name, captured_acct)
+        if lu:
+            cand["loginUser"] = lu
+        if captured_acct:
+            cand["loginAccount"] = captured_acct
+        return cand
 
     def _try_read_user_body(req_id):
         nonlocal captured_name, captured_acct
@@ -365,6 +440,10 @@ def wait_for_session(cdp, deadline, on_stuck=lambda: None, port=None, current_ws
         else:
             if not signed_at:
                 signed_at = time.time()
+            # 优先尝试直接读取 Cookie 中的有效令牌（自动登录进首页即可 1 秒完成）
+            quick = _try_cookie_capture()
+            if quick:
+                return quick
             # 如果意外落在 404 页面，自动拉回首页 /msd/home/index
             try:
                 if cdp.eval(IS_404_JS):
@@ -382,7 +461,7 @@ def wait_for_session(cdp, deadline, on_stuck=lambda: None, port=None, current_ws
             if not stuck and time.time() - signed_at > 12:
                 stuck = True
                 on_stuck()
-        step_end = time.time() + 1.5
+        step_end = time.time() + 1.0
         while time.time() < step_end:
             event = cdp.next_event(step_end - time.time())
             if not event:
@@ -408,16 +487,7 @@ def wait_for_session(cdp, deadline, on_stuck=lambda: None, port=None, current_ws
                 found = session_from_request(params.get("request") or {})
                 if found:
                     if not (captured_name and captured_acct):
-                        try:
-                            raw_dom = cdp.eval(READ_HEADER_USER_JS)
-                            if raw_dom:
-                                d = json.loads(raw_dom)
-                                if d.get("name") and not captured_name:
-                                    captured_name = str(d["name"]).strip()
-                                if d.get("acct") and not captured_acct:
-                                    captured_acct = str(d["acct"]).strip()
-                        except Exception:
-                            pass
+                        _read_dom_identity()
                     lu = format_login_user(captured_name, captured_acct)
                     if lu:
                         found["loginUser"] = lu
@@ -492,6 +562,12 @@ def _login_worker(key, log, fresh=False):
         port = _open_browser(acc, fresh=fresh)
         deadline = time.time() + LOGIN_TIMEOUT
         session = None
+        saved_scope = None if fresh else (site_scope(acc) or None)
+        rejected_tokens = set()
+
+        def _validate(cand):
+            _post(dict(acc, **cand), API_TRANSPORT, {"pageNum": 1, "pageSize": 1}, query_body(cand, today(), today()))
+
         while session is None and time.time() < deadline:
             if not HA.chrome_alive(port):
                 finish("failed", "登录窗口已关闭，没有登录成功")
@@ -503,7 +579,9 @@ def _login_worker(key, log, fresh=False):
             cdp = None
             try:
                 cdp = EventCDP(url)
-                session = wait_for_session(cdp, deadline, stuck, port=port, current_ws=url)
+                session = wait_for_session(cdp, deadline, stuck, port=port, current_ws=url,
+                                           saved_scope=saved_scope, validate_fn=_validate,
+                                           rejected_tokens=rejected_tokens)
             except Exception:
                 time.sleep(0.5)   # 页面跳转时通道会断开，重新连接
             finally:

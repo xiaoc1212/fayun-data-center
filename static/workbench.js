@@ -39,7 +39,7 @@
     toast: null, pending: false, busy: {}, login: {}, pollTimer: null
   };
 
-  var PLAT = { annto: "安得", hengan: "恒安", konka: "康佳 / 新飞" };
+  var PLAT = { annto: "安得", hengan: "恒安", konka: "敏思达" };
   var TAB = { ready: "未发送", check: "需核对", wait: "暂不可发", sent: "已发送", show: "只读" };
   var VIEWS = ["annto", "hengan", "konka", "groups", "tasks", "records", "settings"];
 
@@ -933,19 +933,20 @@
   }
 
   function sAcc() {
-    var ST = { online: ["sent", "正常"], expiring: ["check", "快到期"], expired: ["red", "需登录"], nologin: ["red", "没登录过"] };
+    var ST = { online: ["sent", "正常"], expiring: ["check", "快到期"], expired: ["red", "需登录"], nologin: ["red", "未登录"] };
     return '<section class="card"><div class="bar"><h2>7 个账号</h2><div class="row"><button class="b1" data-a="checkAll"' + (S.busy.check ? " disabled" : "") + ">" + (S.busy.check ? "并发检测中…" : "全部检测一次") + "</button>"
       + (S.busy.check ? '<button class="b-stop" data-a="cancelJobs" data-v="accounts">中止检测</button>' : "") + "</div></div>"
       + table("acc", 940, [["平台", 10], ["账号 / 备注", 19], ["状态", 9], ["实际登录与说明", 33], ["操作", 29]], (S.accounts || []).map(function (a) {
         var s = ST[a.status] || ["", a.status], w = a.loginState === "waiting", v = esc(a.platform + ":" + a.key);
         var t = w ? a.loginMessage || "等你在弹出的窗口里登录" : a.loginState === "failed" ? a.loginMessage : a.detail;
-        if (!w && a.status === "online" && /尚未登录/.test(t)) t = "";
+        if (!w && a.status === "online" && /尚未登录/.test(t)) t = "在线";
         var who = a.loginUser ? '<div class="acc-who">登录人：' + esc(a.loginUser) + "</div>" : "";
         var cleanDetail = a.loginUser ? String(t || "").replace("已登录：" + a.loginUser + " · ", "").replace("已登录：" + a.loginUser, "") : t;
-        return "<tr><td>" + esc(a.platform === "konka" ? PLAT.konka : a.platformLabel) + "</td><td><b>" + esc(a.name) + "</b>"
+        var expireMeta = a.expireAt ? "到期 " + mdhm(a.expireAt) : (a.status === "online" ? "平台未提供到期时间" : "");
+        return "<tr><td>" + esc(a.platformLabel || PLAT[a.platform] || a.platform) + "</td><td><b>" + esc(a.name) + "</b>"
           + (a.remark && a.defaultName && a.remark !== a.defaultName ? ' <span class="s">(' + esc(a.defaultName) + ")</span>" : "")
           + '<div class="s">' + esc(a.scopeText) + '</div></td><td><span class="st ' + s[0] + '">' + esc(s[1]) + "</span></td><td" + (w || a.duplicateOf ? ' class="warn-t"' : "") + ">" + who + esc(cleanDetail)
-          + '<div class="s">' + [a.checkedAt ? "上次检测 " + mdhm(a.checkedAt) : "", a.expireAt ? "到期 " + mdhm(a.expireAt) : ""].filter(Boolean).map(esc).join("，") + '</div></td><td><div class="row"><button class="b" data-a="login" data-v="' + v + '"' + (w ? " disabled" : "") + ">" + (w ? "等待登录" : a.status === "nologin" || a.status === "expired" ? "登录" : "重新登录")
+          + '<div class="s">' + [a.checkedAt ? "上次检测 " + mdhm(a.checkedAt) : "", expireMeta].filter(Boolean).map(esc).join(" · ") + '</div></td><td><div class="row"><button class="b" data-a="login" data-v="' + v + '"' + (w ? " disabled" : "") + ">" + (w ? "等待登录" : a.status === "nologin" || a.status === "expired" ? "登录" : "重新登录")
           + '</button><button class="b" data-a="loginFresh" data-v="' + v + '"' + (w ? " disabled" : "") + ' title="清空该槽位浏览器登录缓存后打开空白登录页">换号</button>'
           + '<button class="b" data-a="renameAcc" data-v="' + v + '">改备注</button>'
           + '<button class="b" data-a="check" data-v="' + v + '"' + (S.busy.check ? " disabled" : "") + ">检测</button></div></td></tr>";
@@ -991,8 +992,8 @@
   function sGrp(standalone) {
     if (!S.config) return wait();
     var VM = window.VM, list = routes(), units = allSimUnits(), ms = knownMetaSites(), ex = excelOnlySites();
-    var platOpts = [["annto", "安得"], ["hengan", "恒安"], ["konka", "康佳 / 新飞"], ["*", "全部"]];
-    var platLbl = { annto: "安得", hengan: "恒安", konka: "康佳 / 新飞", "*": "全部", "": "全部" };
+    var platOpts = [["annto", "安得"], ["hengan", "恒安"], ["konka", "敏思达"], ["*", "全部"]];
+    var platLbl = { annto: "安得", hengan: "恒安", konka: "敏思达", "*": "全部", "": "全部" };
     var anntoPool = VM.sitePool("annto", units, ms, ex), anntoOwn = VM.siteOwners(list, "annto", anntoPool);
     var freeAnnto = anntoPool.filter(function (s) { return anntoOwn.owners[s.key] < 0; });
     var defAnnto = list.find(function (r) { return (!r.platform || r.platform === "*" || r.platform === "annto") && r.isDefault; });

@@ -242,6 +242,7 @@ def start_login(key, log_fn=lambda m: None, timeout=600, fresh=False):
             if not reused:
                 launch_chrome(profile_dir, port, DISPATCH_URL, headless=False)
             deadline = time.time() + int(timeout or 600)
+            stale_tokens = set()
             while time.time() < deadline:
                 if not chrome_alive(port):
                     _LOGIN[k] = {"state": "failed", "message": "登录窗口已关闭，未检测到有效登录"}
@@ -249,6 +250,10 @@ def start_login(key, log_fn=lambda m: None, timeout=600, fresh=False):
                     return
                 cred = read_cred_from_port(port)
                 if cred and cred.get("token") and cred.get("userInfo"):
+                    raw_tok = str(cred.get("token") or "").strip()
+                    if raw_tok in stale_tokens:
+                        time.sleep(0.8)
+                        continue
                     latest = load_accounts()
                     target = find_acc(latest, k)
                     new_ui = cred.get("userInfo") or {}
@@ -286,25 +291,37 @@ def start_login(key, log_fn=lambda m: None, timeout=600, fresh=False):
                         }
                         log_fn("hengan login %s rejected duplicate %s (same as %s)" % (k, new_acc_id, dup.get("key")))
                         return
-                    if target and apply_cred(target, cred):
-                        target["status"] = "online"
-                        target["lastOkAt"] = now_str()
-                        target["lastCheckAt"] = now_str()
-                        target["lastMsg"] = "登录成功"
-                        r = check_account(target)
-                        save_accounts(latest)
-                        try:
-                            base = cdp_base_url(port, timeout=3)
-                            if base:
-                                c = CDP(http_json(base + "/json/version", timeout=3)["webSocketDebuggerUrl"])
-                                c.send("Browser.close")
-                                c.close()
-                        except Exception:
-                            pass
-                        who = ("%s（%s）" % (target.get("userName"), target.get("loginAccount"))) if target.get("userName") and target.get("loginAccount") else (target.get("userName") or target["name"])
-                        _LOGIN[k] = {"state": "ok", "message": "登录成功（%s）" % who}
-                        log_fn("hengan login %s: ok %s" % (k, r.get("msg")))
-                        return
+                    if target:
+                        trial = dict(target)
+                        if apply_cred(trial, cred):
+                            r = check_account(trial)
+                            if not r.get("ok"):
+                                stale_tokens.add(raw_tok)
+                                _LOGIN[k] = {
+                                    "state": "waiting",
+                                    "message": "检测到浏览器残留的旧登录已过期（%s），请在弹出的窗口里重新登录恒安【%s】" % (
+                                        r.get("msg") or "已失效", acc["name"]),
+                                }
+                                time.sleep(0.8)
+                                continue
+                            target.update(trial)
+                            target["status"] = "online"
+                            target["lastOkAt"] = now_str()
+                            target["lastCheckAt"] = now_str()
+                            target["lastMsg"] = "在线"
+                            save_accounts(latest)
+                            try:
+                                base = cdp_base_url(port, timeout=3)
+                                if base:
+                                    c = CDP(http_json(base + "/json/version", timeout=3)["webSocketDebuggerUrl"])
+                                    c.send("Browser.close")
+                                    c.close()
+                            except Exception:
+                                pass
+                            who = ("%s（%s）" % (target.get("userName"), target.get("loginAccount"))) if target.get("userName") and target.get("loginAccount") else (target.get("userName") or target["name"])
+                            _LOGIN[k] = {"state": "ok", "message": "登录成功（%s）" % who}
+                            log_fn("hengan login %s: ok %s" % (k, r.get("msg")))
+                            return
                 time.sleep(0.8)
             _LOGIN[k] = {"state": "failed", "message": "等待登录超时（10 分钟），请重新点击登录"}
             log_fn("hengan login %s: timeout" % k)

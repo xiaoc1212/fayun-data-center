@@ -232,6 +232,72 @@ class DisplayName(unittest.TestCase):
             for domain in ("*.annto.com", "*.hengan.com", "*.konka.com", "127.0.0.1"):
                 self.assertIn(domain, bypass[0])
 
+    def test_start_login_waits_briefly_for_display_name_instead_of_closing_blank_page(self):
+        """安得自动登录时页面还没把右上角中文名渲染出来，不能 0.5s 秒关窗丢掉中文名。"""
+        pool = AC.AnntoAccountPool()
+        acc = pool.get_account("main")
+        polls = [
+            {"ok": True, "needLogin": False, "cookies": VALID, "pageUrl": AC.PAGE_URL, "displayName": ""},
+            {"ok": True, "needLogin": False, "cookies": VALID, "pageUrl": AC.PAGE_URL, "displayName": "张佐明"},
+        ]
+        saved = []
+        closed = []
+
+        def fake_read(*a, **k):
+            return polls.pop(0) if len(polls) > 1 else polls[0]
+
+        with mock.patch.object(AC, "_cdp_alive", return_value=True), \
+                mock.patch.object(AC, "read_cookies_via_cdp", side_effect=fake_read), \
+                mock.patch.object(AC, "_close_cdp_browser", side_effect=lambda p: closed.append(p)), \
+                mock.patch.object(acc["client"], "save", side_effect=lambda c, source="", display_name=None: saved.append(display_name)), \
+                mock.patch.object(acc["client"], "probe", return_value=(True, "凭据有效")), \
+                mock.patch.object(AC.time, "sleep"):
+            pool.start_login("main")
+            deadline = time.time() + 5
+            while time.time() < deadline and (pool._login.get("main") or {}).get("state") == "waiting":
+                time.sleep(0.01)
+        self.assertEqual(pool._login["main"]["state"], "ok")
+        self.assertIn("张佐明", pool._login["main"]["message"])
+        self.assertEqual(saved, ["张佐明"])
+        self.assertEqual(len(closed), 1)
+
+    def test_unified_accounts_normalizes_online_status_text_across_all_platforms(self):
+        """安得/恒安/敏思达在线状态文案必须统一为「在线」，快到期统一为「即将过期」，不能混用凭据有效/在线有效。"""
+        fresh_long = LEFTOVER + [cookie("midea_auth", NOW + 86400), cookie("apmUser", NOW + 86400, value="hc000870")]
+        pool = AC.AnntoAccountPool()
+        accs = pool.enabled_accounts()
+        accs[0]["client"]._cookies = fresh_long
+        accs[0]["client"]._meta = {"savedAt": "2030-01-01 00:00:00", "displayName": "张佐明"}
+        pool._status[accs[0]["id"]] = {"ok": True, "message": "凭据有效", "checkedAt": "2030-01-01 00:00:00"}
+        accs[1]["client"]._cookies = VALID                               # 1 小时后到期 -> expiring
+        accs[1]["client"]._meta = {"savedAt": "2030-01-01 00:00:00", "displayName": "张佐明"}
+        pool._status[accs[1]["id"]] = {"ok": True, "message": "凭据有效", "checkedAt": "2030-01-01 00:00:00"}
+        fake_ha = mock.Mock()
+        fake_ha.public_accounts.return_value = [
+            {"key": "shandong", "name": "山东基地", "status": "online", "userName": "测甲", "loginAccount": "u1",
+             "tenant": "T1", "tenantName": "山东基地", "leftDays": 5.0, "lastMsg": "登录成功"},
+        ]
+        fake_ka = mock.Mock()
+        fake_ka.public_accounts.return_value = [
+            {"key": "konka", "name": "康佳", "status": "online", "scopeName": "同创", "scopeCode": "100002",
+             "loginUser": "测乙", "loginAccount": "u2", "lastMsg": "在线有效"},
+        ]
+        with mock.patch.object(S, "ANNTO", pool), \
+                mock.patch.object(S.HENGAN_CONSOLE, "HA", fake_ha), \
+                mock.patch.object(S.KONKA_CONSOLE, "KA", fake_ka):
+            rows = W.unified_accounts(S)
+        by_plat = {}
+        for r in rows:
+            by_plat.setdefault(r["platform"], []).append(r)
+        self.assertEqual(by_plat["annto"][0]["statusText"], "在线")
+        self.assertEqual(by_plat["annto"][1]["statusText"], "即将过期")
+        self.assertEqual(by_plat["hengan"][0]["statusText"], "在线")
+        self.assertEqual(by_plat["konka"][0]["statusText"], "在线")
+        for r in rows:
+            for bad in ("凭据有效", "在线有效", "已存凭据"):
+                self.assertNotIn(bad, r["detail"])
+        self.assertEqual(by_plat["konka"][0]["platformLabel"], "敏思达")
+
 
 if __name__ == "__main__":
     unittest.main()
