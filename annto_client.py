@@ -136,6 +136,35 @@ class AnntoError(Exception):
         self.need_login = need_login
 
 
+# 安得接口真正认的登录 Cookie。缺了它接口不报 401，而是返回 code=0、空列表，看起来像「没有单」。
+# apmUser 只是用户名，不拿它判断登录。
+AUTH_COOKIE = "midea_auth"
+EMPTY_CHECK_DAYS = 30
+
+
+def _expires(cookie):
+    try:
+        return float(cookie.get("expires") or cookie.get("expiresAt") or 0)
+    except Exception:
+        return 0.0
+
+
+def _for_api(cookie):
+    domain = str(cookie.get("domain") or "").lstrip(".").lower()
+    return not domain or API_HOST == domain or API_HOST.endswith("." + domain)
+
+
+def auth_problem(cookies, now=None):
+    """登录 Cookie 缺失或过期时返回原因，有效时返回空串。"""
+    now = now or time.time()
+    found = [c for c in cookies or [] if str(c.get("name") or "").strip().lower() == AUTH_COOKIE and str(c.get("value") or "") and _for_api(c)]
+    if any(not 0 < _expires(c) < now for c in found):
+        return ""
+    if found:
+        return "安得登录已过期（%s 到期），请重新登录" % time.strftime("%m-%d %H:%M", time.localtime(max(_expires(c) for c in found)))
+    return "安得登录凭据不完整（缺少 %s），请重新登录" % AUTH_COOKIE if cookies else "尚未登录安得，请先登录"
+
+
 class AnntoClient:
     """直连发车单查询接口的客户端（线程安全）。"""
 
@@ -202,19 +231,14 @@ class AnntoClient:
             value = str(c.get("value") or "")
             if not name:
                 continue
-            host = API_HOST
-            domain = str(c.get("domain") or "").lstrip(".").lower()
-            if domain and not (host == domain or host.endswith("." + domain)):
-                continue
-            expires = c.get("expires") or c.get("expiresAt") or 0
-            try:
-                expires = float(expires)
-            except Exception:
-                expires = 0
-            if 0 < expires < now:
+            if not _for_api(c) or 0 < _expires(c) < now:
                 continue
             parts.append("%s=%s" % (name, value))
         return "; ".join(parts)
+
+    def auth_problem(self):
+        with self._lock:
+            return auth_problem(self._cookies)
 
     def cookie_summary(self):
         """给前端展示的 Cookie 状态摘要（不含明文值）。"""
@@ -233,14 +257,15 @@ class AnntoClient:
                 expires = 0
             expired = bool(0 < expires < now)
             if 0 < expires:
-                expiries.append(expires)
+                expiries.append((name.strip().lower() != AUTH_COOKIE, expires))
             items.append({
                 "name": name,
                 "domain": c.get("domain") or "",
                 "expired": expired,
                 "expiresAt": (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(expires)) if expires > 0 else ""),
             })
-        earliest = min(expiries) if expiries else 0
+        # 到期时间以登录 Cookie 为准；没有它的到期时间时才看其他 Cookie
+        earliest = min(expiries)[1] if expiries else 0
         return {
             "savedAt": meta.get("savedAt", ""),
             "source": meta.get("source", ""),
@@ -274,9 +299,10 @@ class AnntoClient:
 
     # ---------- 请求 ----------
     def _headers(self):
+        problem = self.auth_problem()
+        if problem:
+            raise AnntoError(problem, need_login=True)
         cookie = self.cookie_header()
-        if not cookie:
-            raise AnntoError("尚未配置登录凭据（Cookie），请先刷新登录凭据", need_login=True)
         return {
             "Content-Type": "application/json",
             "Accept": "application/json, text/plain, */*",
@@ -328,6 +354,8 @@ class AnntoClient:
         try:
             resp = requests.post(url or API_URL, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
                                  headers=self._headers(), timeout=timeout)
+        except AnntoError:
+            raise
         except Exception as exc:
             raise AnntoError("请求安得接口失败：%s" % exc)
         if resp.status_code in (401, 403):
@@ -350,6 +378,15 @@ class AnntoClient:
             raise AnntoError("安得接口返回错误：%s（code=%s）" % (msg, code), need_login=need_login)
         return data
 
+    def _reject_silent_logout(self):
+        """查到 0 单时再确认一次：近 30 天也是 0 单，说明登录在平台那边已经失效，不能当成「没有单」。"""
+        today = datetime.date.today()
+        data = self._post({"pageSize": 1, "pageNo": 1, "param": {
+            "createTimeStart": (today - datetime.timedelta(days=EMPTY_CHECK_DAYS)).strftime("%Y-%m-%d 00:00:00"),
+            "createTimeEnd": today.strftime("%Y-%m-%d 23:59:59"), "carrierCodeList": list(self.carriers)}}, timeout=20)
+        if not ((data.get("data") or {}).get("list") or []):
+            raise AnntoError("近 %d 天一单都查不到，登录多半已经失效，请重新登录" % EMPTY_CHECK_DAYS, need_login=True)
+
     def probe(self):
         """探测登录凭据是否有效。返回 (ok, message)。"""
         today = datetime.date.today()
@@ -358,7 +395,8 @@ class AnntoClient:
         try:
             data = self._post({"pageSize": 1, "pageNo": 1, "param": {
                 "createTimeStart": start, "createTimeEnd": end, "carrierCodeList": list(self.carriers)}}, timeout=20)
-            data.get("data") or {}
+            if not ((data.get("data") or {}).get("list") or []):
+                self._reject_silent_logout()       # 今天还没有单时，光看 code=0 分不清是没单还是没登录
             return True, "凭据有效"
         except AnntoError as exc:
             return False, str(exc)
@@ -415,6 +453,8 @@ class AnntoClient:
             d = data.get("data") or {}
             rows = d.get("list") or []
             if not rows:
+                if page_no == 1:
+                    self._reject_silent_logout()   # 装齐回查也走这里：误当成「没有单」会把没装齐的车放行
                 break
             new_count = 0
             for r in rows:
@@ -799,6 +839,9 @@ def read_cookies_via_cdp(port=9333, reload_page=True, timeout=25):
         if not cookies:
             return {"ok": False, "needLogin": False, "cookies": [], "pageUrl": url,
                     "message": "未读取到安得域 Cookie"}
+        problem = auth_problem(cookies)
+        if problem:                                # 页面还没跳到登录页、或还没登录完：不能当成已登录
+            return {"ok": False, "needLogin": False, "noAuth": True, "cookies": [], "pageUrl": url, "message": problem}
         return {"ok": True, "needLogin": False, "cookies": cookies, "pageUrl": url, "message": ""}
     except Exception as exc:
         return {"ok": False, "needLogin": False, "cookies": [], "pageUrl": "", "message": "读取独立浏览器 Cookie 失败：%s" % exc}
@@ -821,7 +864,7 @@ def refresh_cookies_via_cdp(client, port=9333, profile_dir="", auto_launch=True,
                 if res.get("ok") or res.get("needLogin"):
                     break
                 time.sleep(1.5)
-    if res.get("needLogin"):
+    if res.get("needLogin") or res.get("noAuth"):
         return {"ok": False, "needLogin": True, "message": res.get("message") or "独立浏览器需要重新登录", "count": 0}
     if not res.get("ok"):
         return {"ok": False, "needLogin": False, "message": res.get("message") or "读取独立浏览器 Cookie 失败", "count": 0}
@@ -1046,6 +1089,9 @@ class AnntoAccountPool:
             with self._lock:
                 st = dict(self._status.get(acc["id"]) or {})
                 lg = dict(self._login.get(acc["id"]) or {})
+            problem = acc["client"].auth_problem()
+            if problem:                            # 不等下一次检测：凭据过期马上显示「需登录」
+                st.update(ok=False, message=problem)
             out.append({
                 "id": acc["id"], "name": acc["name"], "carriers": list(acc["carriers"]),
                 "sites": list(acc.get("sites") or []), "destCities": list(acc.get("destCities") or []),
