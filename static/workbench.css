@@ -211,8 +211,8 @@ button.lk.pl{color:#1551B5}
 .nv.site[aria-current=page] small{color:#e2eeff}
 .nv.site .pill{margin:0}
 .main{background:#f1f4f8;padding:12px 16px calc(var(--dock,0px) + 24px)}
-/* 超宽屏不把内容无限拉开 */
-#page,#banners,#toast{width:100%;max-width:1960px;margin-inline:auto}
+/* 铺满工作区，宽屏由表格列与右侧详情按比例分摊，不留左右白边 */
+#page,#banners,#toast{width:100%}
 .query-panel>.bar{border-bottom:0;gap:12px}
 .query-panel .row{gap:8px 12px}
 .query-panel .in[type=date]{padding:0 6px}
