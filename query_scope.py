@@ -59,7 +59,8 @@ def merge_annto(previous, current, known):
     from collections import Counter, defaultdict
 
     def window(st):
-        return st.get("start"), st.get("end"), st.get("includePending", True), st.get("paramExtra") or {}
+        return (st.get("start"), st.get("end"), st.get("includePending", True), st.get("paramExtra") or {},
+                bool(st.get("workspace")))
 
     old = previous if window(previous) == window(current) else {}
     results = [dict(r, key=r["id"]) for r in current["accountResults"]]
@@ -86,8 +87,9 @@ def merge_annto(previous, current, known):
     kept = {trip(r) for r in retained}
     new_details = list(current["detailRows"])
     old_details = [d for d in old.get("detailRows", []) if trip(d) in kept]
-    existing = {d.get("cp单号") for d in old_details if d.get("cp单号")}
-    if any(d.get("cp单号") in existing for d in new_details):
+    kept_pending = [d for d in old.get("pendingDetailRows", []) if owner(d) not in replaced]
+    existing = {d.get("cp单号") for d in old_details + kept_pending if d.get("cp单号")}
+    if any(d.get("cp单号") in existing for d in new_details + current.get("pendingDetailRows", [])):
         raise ValueError("同一单据出现在不同账号，请选择全部账号重新查询")
     used = kept | {trip(r) for r in current["summaryRows"]}
     remap = {}
@@ -104,9 +106,13 @@ def merge_annto(previous, current, known):
     for field in ("excelOnlySummaryRows", "excelOnlyDetailRows"):
         merged[field] = list(current.get(field, [])) + [
             r for r in old.get(field, []) if owner(r) in known and owner(r) not in replaced]
+    if merged.get("workspace"):
+        for field in ("pendingRows", "pendingDetailRows"):
+            merged[field] = list(current.get(field, [])) + [
+                r for r in old.get(field, []) if owner(r) in known and owner(r) not in replaced]
     rows, details = merged["summaryRows"], merged["detailRows"]
     meta = {r["key"]: r for r in merged["scopeResults"]}
-    for detail in details:
+    for detail in details + merged.get("pendingRows", []) + merged.get("pendingDetailRows", []):
         detail["_stale"] = not meta.get(owner(detail), {}).get("ok")
     merged["accountErrors"] = [r.get("name", r["key"]) + "：" + r.get("message", "查询失败")
                                for r in merged["scopeResults"] if not r["ok"]]

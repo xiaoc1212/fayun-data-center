@@ -18,8 +18,6 @@
 
     range: {},               // 每个页面自己的日期
     dirty: {},               // 改了日期还没查
-    af: { statuses: ["40"], sites: [], plate: "", batchKey: "", batchValue: "", includePending: true },
-    more: { annto: false },
     acc: { annto: "all", hengan: "all", konka: "all" },
     sub: { annto: "car", hengan: "car" },
     pg: {},                  // 各表当前页码（1-based）
@@ -552,7 +550,7 @@
 
   // ---------- 页头：标题 + 日期 + 查询 ----------
   var MAXDAY = { todo: 60, annto: 120, hengan: 60, konka: 60 };
-  function rangeOf(v) { return S.range[v] || (S.range[v] = { from: dayAgo(v === "konka" ? 6 : 0), to: dayAgo(0) }); }
+  function rangeOf(v) { return S.range[v] || (S.range[v] = { from: dayAgo({ konka: 6, annto: 2 }[v] || 0), to: dayAgo(0) }); }
   function metaOf(p) {
     var m = S.ov ? S.ov.platformMeta[p] : S[p] || {};
     return { at: m.exportedAt || m.queriedAt || "", start: m.start || "", end: m.end || "", empty: m.empty !== false };
@@ -571,15 +569,6 @@
     if (v === "annto") {
       if (S.acc.annto !== "all" && !S.annto?.supportsAccountQuery) {
         return { error: "当前服务无法按账号查询，请重启操作台服务并刷新页面。", warn: "" };
-      }
-      if (!S.af.includePending && S.af.statuses.length && S.af.statuses.every(function (c) { return c === "10" || c === "20"; })) {
-        return { error: "当前条件组合不成立：已取消勾选「含未发车单据」，但单据状态只选了「待到车 / 待装车」，结果必为空，请重新选择。", warn: "" };
-      }
-      if (words(S.af.batchValue).length > 100) {
-        return { error: "当前条件不成立：批量单号最多 100 个，当前已填 " + words(S.af.batchValue).length + " 个，请删减。", warn: "" };
-      }
-      if (days >= 7 && !S.af.sites.length && !S.af.plate.trim() && !S.af.batchValue.trim()) {
-        return { error: "", warn: "提示：当前查询跨度 " + days + " 天且未选服务平台或单号，首次补全商品明细耗时可能较长；查询过程中可随时点红色「中止查询」。" };
       }
     }
     return { error: "", warn: "" };
@@ -817,44 +806,23 @@
     return p === "konka" ? ["konka", "xinfei"] : [];
   }
   function onlinePanel(p) {
-    var spec = SOURCES[p], r = rangeOf(p), t = dayAgo(0), chk = validateQuery(p), m = S.meta || {};
+    var spec = SOURCES[p], r = rangeOf(p), t = dayAgo(0), chk = validateQuery(p);
     var dates = [[t, "今天"], [dayAgo(2), "近 3 天"], [dayAgo(6), "近 7 天"]];
     var h = '<section class="card query-panel"><div class="bar"><div class="row">'
       + seg("range", dates, r.to === t ? r.from : "", "日期")
       + '<input class="in" type="date" id="from" aria-label="开始日期" data-f="from" value="' + esc(r.from) + '">至'
       + '<input class="in" type="date" id="to" aria-label="结束日期" data-f="to" value="' + esc(r.to) + '">'
       + seg("acc", spec.scopes, S.acc[p], p === "hengan" ? "基地" : "账号")
-      + (p === "annto" ? '<button class="lk" data-a="more" data-v="annto" aria-expanded="' + !!S.more.annto + '">' + (S.more.annto ? "收起条件" : anntoQueryLabel() + " ▾") + '</button>' : "")
       + '</div><div class="row"><button class="b1" data-a="query" data-v="' + p + '"' + (S.busy.query || chk.error ? ' disabled' : '') + '>'
       + (S.busy.query ? '查询中…' : '联网查询 · ' + scopeName(p)) + '</button>'
       + (S.busy.query ? '<button class="b-stop" data-a="cancelJobs" data-v="' + p + '">中止</button>' : '') + '</div></div>';
-    if (p === "annto" && S.more.annto) {
-      h += '<div class="cond-box"><div class="cond-hd"><div><b>安得查询条件</b></div>'
-        + '<div class="row"><label class="ck"><input type="checkbox" data-c="afPend"' + (S.af.includePending ? " checked" : "") + '><span>含未发车单据</span></label><button class="lk" data-a="afClear">恢复默认在途</button></div></div>'
-        + multi("afSt", (m.statuses || []).map(function (x) { return [x.code, x.name]; }), S.af.statuses, "单据状态")
-        + ((m.sites || []).length ? multi("afSite", m.sites.map(function (x) { return [x.code, x.name]; }), S.af.sites, "服务平台") : "")
-        + '<div class="row"><span class="sg-lbl">精确条件：</span><input class="in" id="afPlate" data-f="af.plate" aria-label="完整车牌" placeholder="完整车牌，可填多个" value="' + esc(S.af.plate) + '" style="width:190px">'
-        + '<select class="in" id="afKey" data-f="af.batchKey" aria-label="单号类型">' + (m.batchKeys || []).map(function (x) { return '<option value="' + esc(x.key) + '"' + (S.af.batchKey === x.key ? " selected" : "") + ">" + esc(x.label) + "</option>"; }).join("") + "</select>"
-        + '<input class="in" id="afNo" data-f="af.batchValue" aria-label="批量单号" placeholder="批量单号，最多 100 个" value="' + esc(S.af.batchValue) + '" style="width:210px"></div>'
-        + '<span class="s">未选状态时查全部。查当前结果中的车牌、CP 或客户，可直接用下方本地搜索。</span></div>';
-    }
     if (chk.error || chk.warn) h += '<div class="note warn-t">' + esc(chk.error || chk.warn) + '</div>';
     if (p === "annto" && S.oldAnnto && !chk.error) h += '<div class="note warn-t">服务已更新，请重启操作台并刷新页面以使用单账号查询和人工提前发送。</div>';
     if (S.dirty[p]) h += '<div class="note warn-t">联网条件已修改，当前仍显示上次结果。</div>';
-    if (p === "annto" && !S[p].empty) {
-      var extra = S[p].paramExtra || {}, current = (S[p].filters || []).filter(function (e) { return !e.startsWith("确认日期"); });
-      if (!extra.dispatchStatus) current.unshift("全部单据状态");
-      if (current.length) h += '<div class="note s">当前结果　' + esc(current.join(" · ")) + '</div>';
-    }
+    if (p === "annto" && S[p].narrow) h += '<div class="note warn-t">这批数据是旧版按条件取的，整车可能缺单。请重新联网查询，之后才能预览。</div>';
     return h + '</section>' + gapStrip(p);
   }
 
-  function anntoQueryLabel() {
-    var statuses = S.af.statuses, names = (S.meta && S.meta.statuses || []).filter(function (s) { return statuses.includes(s.code); });
-    var label = !statuses.length ? "全部状态" : statuses.length === 1 ? (names[0] && names[0].name || "在途") : statuses.length + " 种状态";
-    var more = S.af.sites.length || S.af.plate.trim() || S.af.batchValue.trim() || !S.af.includePending;
-    return "查" + label + (more ? " · 已限定" : "");
-  }
   function statusList(p, r) {
     if (p === "annto") return (r._statuses || [r._status]).map(function (s) { return s === "30" ? "未发车 (30)" : s || "未知"; });
     return [(p === "hengan" ? r._logiState : r["系统状态"]) || "未知"];
@@ -1275,13 +1243,8 @@
       annto: function () {
         var jobId = makeJobId("annto");
         attachSSE(jobId, "联网查询安得 · " + (v === "init" ? "全部账号" : scopeName("annto")) + "（" + r.from + " ~ " + r.to + "）", "annto");
-        var b = { accounts: scopeKeys("annto", v), start: r.from, end: r.to, includePending: v === "annto" ? !!S.af.includePending : true, force: true, sendToWecom: false, jobId: jobId };
-        if (v === "annto") {
-          if (S.af.statuses.length) b.dispatchStatus = b.statusCodes = S.af.statuses;
-          if (S.af.sites.length) b.siteCodes = b.sites = S.af.sites;
-          if (S.af.plate.trim()) b.vehicleCards = S.af.plate.trim();
-          if (S.af.batchValue.trim()) { b.batchValue = S.af.batchValue.trim(); b.batchKey = S.af.batchKey || (((S.meta || {}).batchKeys || [])[0] || {}).key; }
-        }
+        // 只按账号和日期取全部单据；状态、车牌等条件一律在结果里筛选，否则整车会缺单
+        var b = { workspace: true, accounts: scopeKeys("annto", v), start: r.from, end: r.to, force: true, jobId: jobId };
         return api("/api/export", b).then(function (d) { return [d, d.refreshedCount == null ? (d.summaryRows || []).length : d.refreshedCount]; });
       },
       hengan: function () {
@@ -1415,7 +1378,6 @@
 
     sub: function (v) { S.sub[S.view] = v; clearSelection(); render(); },
     acc: function (v) { if (!S.busy.query) { S.acc[S.view] = v; resetLocal(); render(); } },
-    more: function (v) { S.more[v] = !S.more[v]; render(); },
     localReset: function () { resetLocal(); render(); },
     pgGo: function (v) { var p = v.split(":"); S.pg[p[0]] = Math.max(1, +p[1] || 1); render(); },
     progToggle: function () { S.progOpen = !S.progOpen; drawProgress(); },
@@ -1451,9 +1413,6 @@
     cancelJobs: function (v) {
       api("/api/v2/progress/cancel", v ? { scope: v } : {}).then(function (d) { say(d.message || "已发送中止指令"); });
     },
-    afSt: function (v) { toggle(S.af.statuses, v); S.dirty.annto = true; render(); },
-    afSite: function (v) { toggle(S.af.sites, v); S.dirty.annto = true; render(); },
-    afClear: function () { S.af = { statuses: ["40"], sites: [], plate: "", batchKey: S.af.batchKey, batchValue: "", includePending: true }; S.dirty.annto = true; render(); },
 
     setTab: function (v) { S.setTab = v; say(""); if (S.view !== "settings") { go("settings"); return; } render(); if (v === "alias" && !S.rules) loadRules(); },
     login: function (v) {
@@ -1643,9 +1602,6 @@
       resetPages(); render(); return;
     }
     if (["q","logistics","locationFilter","loadFilter","historyFilter"].includes(f)) { S[f] = v; clearSelection(); render(); return; }
-    var p = f.split(".");
-    S[p[0]][p[1]] = v;
-    if (f.indexOf("af.") === 0) { S.dirty.annto = true; render(); }
   }
   function onInput(e) {
     var el = e.target;
@@ -1681,7 +1637,6 @@
       render();
     }
     else if (c === "ack") { S.cf.ack = el.checked; render(); }
-    else if (c === "afPend") { S.af.includePending = el.checked; S.dirty.annto = true; render(); }
     else if (c === "initPlat") { S.init.plats[v] = el.checked; render(); }
     else if (el.hasAttribute("data-f") && (el.type === "date" || el.tagName === "SELECT")) onField(el);
     else if (el.hasAttribute("data-draw")) render();

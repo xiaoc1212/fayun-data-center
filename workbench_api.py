@@ -336,6 +336,8 @@ def _explain_annto_row(S, st, r, didx=None):
     if r.get("_held"):
         pend = "、".join((r.get("_heldPending") or [])[:4])
         reasons.append({"title": "齐套扣留", "detail": "%s%s" % (r.get("_heldReason") or "有未装车单据", ("：" + pend) if pend else "")})
+    elif r.get("_unverified"):
+        reasons.append({"title": "齐套未核实", "detail": "%s。人工确认装齐后也可以发送" % S.UNVERIFIED_REASON})
     elif r.get("_repost"):
         rp_txt = "；".join("%s：%s → %s" % (x.get("cp"), x.get("from"), x.get("to")) for x in r["_repost"])
         reasons.append({"title": "车牌改动待补发", "detail": "在途车牌已变更（最多补发 1 次）：%s" % rp_txt})
@@ -441,6 +443,7 @@ def build_overview(S):
         acc_label = _clean(r.get("_accountName")) or ("智链" if r.get("_accountId") == "zhilian" else "青佳")
         is_sent = bool(r.get("_sent"))
         is_held = bool(r.get("_held"))
+        is_unverified = bool(r.get("_unverified")) and not is_held
         is_repost = bool(r.get("_repost"))
         is_uncertain = bool(r.get("_sendUncertain"))
 
@@ -450,6 +453,8 @@ def build_overview(S):
             bucket, tag = "review", "发送超时·结果不明"
         elif r.get("_stale") or (is_held and not is_sent):
             bucket, tag = "waiting", "账号查询失败" if r.get("_stale") else "待齐套"
+        elif is_unverified and not is_sent:
+            bucket, tag = "waiting", "齐套未核实"
         elif is_repost:
             bucket, tag = "review", "车牌改动·待补发"
         elif is_sent:
@@ -469,9 +474,10 @@ def build_overview(S):
             "statusTag": tag,
             "canSend": not corrupt and not r.get("_stale") and not is_uncertain,
             "defaultChecked": (not corrupt and not r.get("_autoSendBlocked") and not r.get("_stale")
-                               and not is_held and not is_sent and not is_uncertain),
+                               and not is_held and not is_unverified and not is_sent and not is_uncertain),
             "isResend": is_sent,
             "isHeld": is_held,
+            "isUnverified": is_unverified,
             "isRepost": is_repost,
             "isUncertain": is_uncertain,
             "plate": _clean(r.get("_ocrPlate")) or _clean(r.get("车牌号")),
@@ -494,7 +500,8 @@ def build_overview(S):
             "routeWarn": rwarn or "",
             "messageText": msg_text,
             "explain": reasons,
-            "heldReason": "账号查询失败，请重新查询" if r.get("_stale") else _clean(r.get("_heldReason")),
+            "heldReason": "账号查询失败，请重新查询" if r.get("_stale")
+                           else S.UNVERIFIED_REASON if is_unverified else _clean(r.get("_heldReason")),
             "heldPending": list(r.get("_heldPending") or []),
         })
 
@@ -688,6 +695,26 @@ def build_overview(S):
 
 # ---------------- 发送前核对（按目标群分组 + 标红重发/扣留/超时不明） ----------------
 
+def missing_accounts(S, state, rows):
+    """发送这些车之前必须查成功、但目前没有成功的账号名。
+
+    芜湖清水只看能取到它的账号（智链的取数范围只有无锡，它掉线不影响清水）；
+    其他中心沿用原规则，所有账号都要查成功，因为无锡的一车可能由两个账号的单拼成。
+    """
+    if state.get("dataComplete") is not False:
+        return []
+    results = state.get("scopeResults") or [dict(r, key=r.get("id")) for r in state.get("accountResults") or []]
+    failed = {r.get("key"): r.get("name") or r.get("key") for r in results if not r.get("ok")}
+    if not failed:
+        return ["部分账号"]
+    if rows and all(S.site_driver_plate_rule(r) for r in rows):
+        covering = {a["id"] for a in S.ANNTO.enabled_accounts()
+                    if not a["client"].sites or any(a["client"].row_in_scope(
+                        {"siteName": r.get("服务平台"), "receiverDetailAddr": r.get("收货地址")}) for r in rows)}
+        failed = {k: v for k, v in failed.items() if k in covering}
+    return list(failed.values())
+
+
 def build_send_preview(S, body, states=None):
     ledger_st = S.LEDGER.status(S._ledger_mirrors())
     if ledger_st.get("corrupt"):
@@ -708,8 +735,11 @@ def build_send_preview(S, body, states=None):
         st = states[next(iter(platforms))]
         if not body["revision"] or body["revision"] != (st.get("revision") or st.get("exportedAt")):
             return 409, {"ok": False, "message": "查询结果已更新，请刷新后重新选择"}
-        if "annto" in platforms and st.get("dataComplete") is False:
-            return 409, {"ok": False, "message": "安得数据不完整，请重新查询"}
+        if "annto" in platforms:
+            keys = {_clean(it.get("key")) for it in selected}
+            missing = missing_accounts(S, st, [r for r in st.get("summaryRows") or [] if r.get("_key") in keys])
+            if missing:
+                return 409, {"ok": False, "message": "安得数据不完整（%s没有查成功），请重新获取数据" % "、".join(missing)}
     annto_by_key = {r.get("_key") or S.summary_row_key(r): r for r in (annto_st.get("summaryRows") or [])}
     hengan_by_key = {r.get("_key"): r for r in (hengan_st.get("summaryRows") or [])}
     uncertain_annto = {u.get("unit_key") for u in S.LEDGER.list_uncertain_attempts("annto")}
@@ -758,7 +788,8 @@ def build_send_preview(S, body, states=None):
             uk = r0.get("_key") or S.summary_row_key(r0)
             cid, gname, rwarn = S.route_resolve("annto", _clean(r0.get("服务平台")))
             is_resend = any(bool(rx.get("_sent")) for rx in rows_u)
-            is_held = any(bool(rx.get("_held")) for rx in rows_u)
+            unready = [rx for rx in rows_u if not rx.get("_sent") and (rx.get("_held") or rx.get("_unverified"))]
+            is_held = bool(unready)
             is_uncertain = any((rx.get("_key") or S.summary_row_key(rx)) in uncertain_annto for rx in rows_u)
             if is_resend:
                 resend_count += 1
@@ -779,11 +810,12 @@ def build_send_preview(S, body, states=None):
                 "site": _clean(r0.get("服务平台")),
                 "isResend": is_resend,
                 "isHeld": is_held,
-                "heldKeys": [rx.get("_key") or S.summary_row_key(rx) for rx in rows_u if rx.get("_held")],
+                "isUnverified": any(rx.get("_unverified") for rx in unready),
+                "heldKeys": [rx.get("_key") or S.summary_row_key(rx) for rx in unready],
                 "isUncertain": is_uncertain,
                 "edited": bool(isinstance(edited, str) and edited.strip()),
                 "text": text,
-                "heldReason": next((_clean(rx.get("_heldReason")) for rx in rows_u if rx.get("_held")), ""),
+                "heldReason": next((_clean(rx.get("_heldReason")) or S.UNVERIFIED_REASON for rx in unready), ""),
             })
 
     H = S.HENGAN_CONSOLE
@@ -1193,6 +1225,17 @@ def preview_custom_rule_impact(S, rule):
 
 # ---------------- HTTP 路由分发 ----------------
 
+def is_narrow(state):
+    """旧版页面按状态、车牌等条件取回的数据。整车可能缺单，只能看，不能预览或发送。"""
+    return bool(state.get("paramExtra")) or state.get("includePending") is False
+
+
+def _reject_narrow(S, body):
+    if any(_clean(it.get("platform")) == "annto" for it in body.get("items") or []) \
+            and is_narrow(_load_annto_state(S, prefer_console=True)):
+        return 409, {"ok": False, "message": "这批安得数据是按条件取的，整车可能缺单。请重新获取数据后再预览。"}
+
+
 def handle_get(S, sub, qs=None):
     sub = (sub or "").strip("/")
     qs = qs or {}
@@ -1203,6 +1246,8 @@ def handle_get(S, sub, qs=None):
         for key in ("excelOnlySummaryRows", "excelOnlyDetailRows"):
             state.pop(key, None)
         state["supportsAccountQuery"] = True
+        state["supportsWorkspace"] = True
+        state["narrow"] = is_narrow(state)
         return 200, state
     if sub == "progress":
         return 200, PROGRESS.snapshot(job_id=_clean(qs.get("jobId")) or None, scope=_clean(qs.get("scope")) or None)
@@ -1233,13 +1278,13 @@ def handle_post(S, sub, body):
         if sub == "export-selected":
             return export_selected(S, body)
         if sub == "send-preview":
-            return build_send_preview(S, body)
+            return _reject_narrow(S, body) or build_send_preview(S, body)
         if sub == "send-confirm":
             if not runtime_env.is_live():
                 return 403, {"ok": False, "message": runtime_env.TEST_MODE_MESSAGE}
             if not body.get("revision"):
                 return 409, {"ok": False, "message": "请刷新并重新核对消息"}
-            return execute_send_confirm(S, body)
+            return _reject_narrow(S, body) or execute_send_confirm(S, body)
         if sub == "accounts/login":
             plat = _clean(body.get("platform"))
             key = _clean(body.get("key") or body.get("account"))

@@ -175,8 +175,9 @@ DEFAULT_CONFIG = {
         "knownUsers": {},
     },
     # 定时推送：mode=interval 按间隔（默认每 60 分钟）推送；mode=daily 每天 time 定时推送
+    # range 默认近 3 天：芜湖清水一车货可能装 2~3 天，只查一天会把同一车拆散，也会漏跨零点确认的车
     "dailyPush": {"enabled": False, "mode": "interval", "intervalMinutes": 60, "time": "08:30",
-                  "range": "yesterday", "includePending": True, "statusCodes": [],
+                  "range": "last3d", "includePending": True, "statusCodes": [],
                   "notifyWhenEmpty": True},
     "cookie": {"refreshEveryHours": 4, "probeEveryMinutes": 30},
     # v3.47 多账号：每个账号独立 Cookie 文件 + 负责的承运商编码（查询时逐个账号取数并合并，互不覆盖凭据）
@@ -1529,6 +1530,10 @@ def _clear_held_marks(state):
         r.pop("_heldReason", None)
         r.pop("_heldPending", None)
         r.pop("_heldCar", None)
+        r.pop("_unverified", None)
+
+
+UNVERIFIED_REASON = "齐套未核实：回查接口失败，先扣住，等下一轮再查"
 
 
 def apply_deferred_marks(deferred):
@@ -1538,6 +1543,10 @@ def apply_deferred_marks(deferred):
             continue
         rows = d.get("rows") or ([d["row"]] if d.get("row") is not None else [])
         for r in rows:
+            if d.get("unverified"):
+                # 不知道齐没齐：与确定未齐套分开显示，但同样不自动发、不默认勾选
+                r["_unverified"] = True
+                continue
             r["_held"] = True
             r["_heldReason"] = d.get("reason") or ""
             r["_heldPending"] = list(d.get("pending") or [])
@@ -1549,11 +1558,18 @@ def refresh_default_keys(state):
     state["defaultKeys"] = [r["_key"] for r in summary
                             if not state.get("ledgerCorrupt") and not r.get("_sendUncertain")
                             and not r.get("_stale") and not r.get("_sent") and not r.get("_autoSendBlocked")
-                            and not r.get("_held")]
+                            and not r.get("_held") and not r.get("_unverified")]
+    state["unverifiedCount"] = sum(1 for r in summary if r.get("_unverified") and not r.get("_sent"))
     state["heldCount"] = sum(1 for r in summary if r.get("_held") and not r.get("_sent"))
     state["sentCount"] = sum(1 for r in summary if r.get("_sent"))
     state["unsentCount"] = len(summary) - state["sentCount"]
     return state
+
+
+def unverified_unit(row, rows, car=""):
+    """齐套回查失败的扣留项。宁可晚发一轮，也不发半截车。"""
+    return {"car": car or clean(row.get("车牌号")), "row": row, "rows": list(rows), "waiting": True,
+            "unverified": True, "reason": UNVERIFIED_REASON, "pending": []}
 
 
 def annotate_hold_rows(state, hist=None, keep_prev_on_unverified=False):
@@ -1590,12 +1606,14 @@ def annotate_hold_rows(state, hist=None, keep_prev_on_unverified=False):
                 deferred.extend(d1)
         except Exception as exc:
             log("annotate hold (normal) failed: %s" % exc)
+            deferred.extend(unverified_unit(r, [r]) for r in normal_targets)
         try:
             if rule_targets:
                 _, d2 = prepare_auto_rule_units(state, rule_targets, hist, checked_keys=checked_rule_keys)
                 deferred.extend(d2)
         except Exception as exc:
             log("annotate hold (rule) failed: %s" % exc)
+            deferred.extend(unverified_unit(r, [r]) for r in rule_targets)
     apply_deferred_marks(deferred)
     if keep_prev_on_unverified and prev_held:
         for r in unsent:
@@ -1612,6 +1630,7 @@ def annotate_hold_rows(state, hist=None, keep_prev_on_unverified=False):
                 r["_heldReason"] = reason
                 r["_heldPending"] = pend
                 r["_heldCar"] = hcar
+                r.pop("_unverified", None)   # 上次已查明缺哪张单，比「未核实」更具体
     refresh_default_keys(state)
     return state
 
@@ -2225,7 +2244,8 @@ def plate_history(force=False):
             return data
         except Exception as exc:
             log("plate history refresh failed: %s" % exc)
-            data = file_data or {"fetchedAt": "", "days": DRIVER_PLATE_HISTORY_DAYS, "orders": 0, "counts": {}}
+            data = dict(file_data or {"fetchedAt": "", "days": DRIVER_PLATE_HISTORY_DAYS, "orders": 0, "counts": {}},
+                        refreshFailed=True)   # 车牌次数仍可参考，未装车清单已过期，不能用来放行
             # 失败时 5 分钟后再重试，避免每次发送都卡在失败的查询上
             _PLATE_HISTORY_MEM = {"at": time.time() - max(0, PLATE_HISTORY_TTL_SECONDS - 300), "data": data}
             return data
@@ -2941,6 +2961,37 @@ def process_rows(raw_rows, include_pending=True, by_trip=True, confirm_start=Non
     }
 
 
+def undeparted_rows(raw_rows, start, end):
+    """整趟都还没有确认时间的车，单独整理成（汇总行, 明细行）。
+
+    这些车没有归属日期，按建单日期判断是否在所选范围内（_inRange）。只用于查看和手动导出：
+    不进 summaryRows，因此不会进入群消息、默认勾选、发送账本和发送后的归档。
+    范围外的也保留，芜湖清水要靠它们列出司机名下还没装车的单。
+    """
+    groups, by_car = [], defaultdict(list)
+    for o in raw_rows or []:
+        if clean(o.get("dispatchNo")):
+            by_car[clean(o.get("vehicleCard"))].append(o)
+    for car, orders in by_car.items():
+        # 没有车牌的单互相没有关系，不能按「空车牌」并成一车
+        trips = [t["orders"] for t in group_vehicle_trips(orders)] if car else [[o] for o in orders]
+        groups.extend(t for t in trips if not trip_final_confirm_time(t))
+    summary, detail = [], []
+    for orders in groups:
+        part = process_rows(orders, by_trip=False)
+        created = {clean(o.get("dispatchNo")): clean(o.get("createTime")) for o in orders}
+        row = part["summaryRows"][0]
+        key = "P|%s|%s|%s" % (row["服务平台"], row["车牌号"], row["cp单号"])
+        for r in [row] + part["detailRows"]:
+            r.update(_pendingOnly=True, _trip=key,
+                     _createdAt=max(created.get(cp, "") for cp in cp_tokens(r)))
+        row.update(_key=key, _inRange=any(start <= t[:10] <= end for t in created.values()))
+        summary.append(row)
+        detail.extend(part["detailRows"])
+    summary.sort(key=lambda r: (r["服务平台"], r["_createdAt"], r["_key"]))
+    return summary, detail
+
+
 def split_tokens(text):
     """把逗号/分号/空格分隔的文本拆成去重后的列表。"""
     out = []
@@ -3104,7 +3155,12 @@ def normalize_export_request(body):
             raise ValueError("请先查询并核对后再发送")
         account_keys = [] if set(account_keys) == known else list(dict.fromkeys(account_keys))
 
+    workspace = body.get("workspace") is True
+    if workspace and (account_keys is None or extra or not include_pending):
+        # 按状态、车牌等条件去取数，会让整车少单、方数和归属日期都算错，筛选只能在取回之后做
+        raise ValueError("工作台只按账号和日期取全部单据，其他条件请在结果里筛选")
     return {
+        "workspace": workspace,
         "account_keys": account_keys,
         "start": q_start[:10],
         "end": q_end[:10],
@@ -3198,7 +3254,7 @@ def _snapshot_driver_plates(state):
 
 def run_export_data(start, end, include_pending=True, trigger="console", param_extra=None,
                     filter_echo=None, query_range=None, tag_suffix="", save_local=True, job_id=None,
-                    account_keys=None):
+                    account_keys=None, workspace=False):
     if account_keys is None:
         return _run_export_data(start, end, include_pending, trigger, param_extra, filter_echo,
                                 query_range, tag_suffix, save_local, job_id)
@@ -3206,11 +3262,11 @@ def run_export_data(start, end, include_pending=True, trigger="console", param_e
         raise ValueError("分账号查询仅适用于操作台手动查数")
     with annto_selection(account_keys):
         return _run_export_data(start, end, include_pending, trigger, param_extra, filter_echo,
-                                query_range, tag_suffix, save_local, job_id)
+                                query_range, tag_suffix, save_local, job_id, workspace)
 
 
 def _run_export_data(start, end, include_pending, trigger, param_extra, filter_echo, query_range,
-                     tag_suffix, save_local, job_id):
+                     tag_suffix, save_local, job_id, workspace=False):
     """直连接口查询 → 整理按车数据 → 生成供企业微信发送的 CSV/ZIP → 更新最近状态。返回 state dict。
 
     save_local=False 时不在这里保存本地 Excel：推送流程在发送完成后调用 push_save_after_send，
@@ -3243,7 +3299,8 @@ def _run_export_data(start, end, include_pending, trigger, param_extra, filter_e
                 failures = [dict(id=a["id"], name=a["name"], ok=False, message=str(exc), count=0)
                             for a in ANNTO.enabled_accounts() if not scope["keys"] or a["id"] in scope["keys"]]
                 failed = dict(prior, summaryRows=[], detailRows=[], accountResults=failures,
-                              excelOnlySummaryRows=[], excelOnlyDetailRows=[], trigger="console",
+                              excelOnlySummaryRows=[], excelOnlyDetailRows=[],
+                              pendingRows=[], pendingDetailRows=[], trigger="console",
                               dataComplete=bool(scope["keys"]))
                 state = merge_annto(prior, failed, [a["id"] for a in ANNTO.enabled_accounts()])
                 refresh_default_keys(state)
@@ -3267,6 +3324,7 @@ def _run_export_data(start, end, include_pending, trigger, param_extra, filter_e
             PROGRESS.emit(job_id, "安得 · 共拉回 %d 条原始记录，正在按车归并…" % len(raw_rows), pct=42)
         processed = process_rows(raw_rows, include_pending=include_pending,
                                  confirm_start=str(start)[:10], confirm_end=str(end)[:10])
+        pending_rows, pending_details = undeparted_rows(raw_rows, start, end) if workspace else ([], [])
         if job_id:
             PROGRESS.emit(job_id, "安得 · 归并得到 %d 辆车 / %d 张 CP" % (processed["stats"]["vehicles"], processed["stats"]["orders"]), pct=46)
         # v3.35：已发车/已确认的 CP 补商品维度明细（品类方数/台数 + 各仓方数），结果长期缓存
@@ -3356,6 +3414,8 @@ def _run_export_data(start, end, include_pending, trigger, param_extra, filter_e
             "accountResults": acc_results,
             "dataComplete": data_complete,
         }
+        if workspace:
+            state.update(workspace=True, pendingRows=pending_rows, pendingDetailRows=pending_details)
 
         # 附上每车「是否已发送/已保存」状态（默认只勾选未发送的新车）
         PROGRESS.check_cancelled(job_id)
@@ -3943,8 +4003,9 @@ def prepare_auto_units(targets, state, hist, checked_cars=None):
     try:
         by_car = fetch_vehicle_orders_bulk([clean(r.get("车牌号")) for r in targets], days=look_days, end_date=today)
     except Exception as exc:
-        log("vehicle readiness check failed, fallback to filtered rows: %s" % exc)
-        by_car = None
+        # v3.79 在这里直接放行；2026-12-26 业务确认改为先扣住，等下一轮回查
+        log("vehicle readiness check unavailable, hold %d row(s) until next round: %s" % (len(targets), exc))
+        return [], [unverified_unit(r, [r]) for r in targets]
 
     def fallback(row):
         return {"row": row, "msg": build_vehicle_messages(state, rows=[row])[0],
@@ -3953,9 +4014,6 @@ def prepare_auto_units(targets, state, hist, checked_cars=None):
     units = []
     for row in targets:
         car = clean(row.get("车牌号"))
-        if by_car is None:
-            units.append(fallback(row))
-            continue
         orders = by_car.get(car) or []
         if not orders:
             # 窗口内查不到该车订单（极少见）：不阻塞，退回按当前行发送
@@ -4054,7 +4112,9 @@ def prepare_auto_rule_units(state, rule_targets, hist, checked_keys=None):
         grouped[ck].append(r)
     try:
         hist_data = plate_history()
-        hist_ok = isinstance(hist_data, dict) and bool(hist_data)
+        # 沿用旧记录（refreshFailed）或缺少未装车清单，都不能证明这位司机的单已装完
+        hist_ok = (isinstance(hist_data, dict) and isinstance(hist_data.get("pending"), list)
+                   and not hist_data.get("refreshFailed"))
     except Exception:
         hist_data = {}
         hist_ok = False
@@ -4071,6 +4131,9 @@ def prepare_auto_rule_units(state, rule_targets, hist, checked_keys=None):
         r0 = pool[0]
         site = clean(r0.get("服务平台"))
         drv = clean(r0.get("司机名字"))
+        if not hist_ok:
+            deferred.append(unverified_unit(rows[0], rows, _pick_real_plate(state, pool) or drv))
+            continue
         pend = []
         for p in pending_by.get((_driver_plate_site_key(site), drv)) or []:
             cp = clean(p.get("cp"))
@@ -4257,8 +4320,11 @@ def _deliver_wecom_locked(state, chatid=None, req_id=None, origin_chatid=None, k
                 units = units + ru
                 units.sort(key=lambda u: order.get(summary_row_key((u.get("rows") or [u["row"]])[0]), 10 ** 9))
         if not units:
-            waiting = [d for d in deferred if d.get("waiting")]
-            if waiting:
+            waiting, unverified = split_waiting(deferred)
+            if unverified:
+                msg = "没有发送：%s%s" % (unverified_text(unverified),
+                                      "；另有 %d 车未齐套" % len(waiting) if waiting else "")
+            elif waiting:
                 msg = "没有发送：%d 车本轮还有 CP 未完成装车/在途，待本轮 CP 全部装车在途后会自动补发（%s）" % (
                     len(waiting),
                     "；".join("%s 还有 %s" % (d["car"], "、".join(d["pending"][:3])) for d in waiting[:6]))
@@ -4286,8 +4352,9 @@ def _deliver_wecom_locked(state, chatid=None, req_id=None, origin_chatid=None, k
 
     msgs = [u["msg"] for u in units]
     total = len(msgs)
-    hold = [d for d in deferred if d.get("waiting")]
-    hold_note = ("；另有 %d 车待本轮 CP 全部装车/在途后再发（%s）" % (
+    hold, unverified = split_waiting(deferred)
+    hold_note = ("；" + unverified_text(unverified)) if unverified else ""
+    hold_note += ("；另有 %d 车待本轮 CP 全部装车/在途后再发（%s）" % (
         len(hold), "、".join(d["car"] for d in hold[:6]))) if hold else ""
     merged_note = ("；%s已按司机合并发送（以司机固定值匹配车号：司机历史匹配次数最多的车号，CP 固定归入该车号）" % "、".join(sorted({
         clean(r.get("服务平台")) for u in units if u.get("mergedByDriver")
@@ -4804,7 +4871,7 @@ def empty_push_notice(start, end, dp, res):
         "统计区间：%s ~ %s%s" % (start.strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d"),
                              ("（%s）" % rng) if rng else ""),
     ]
-    hold = [d for d in ((res or {}).get("deferred") or []) if d.get("waiting")]
+    hold, _ = split_waiting((res or {}).get("deferred"))
     for d in hold[:4]:
         lines.append("待齐套装车：%s 还有 %s" % (
             d.get("car") or "", "、".join((d.get("pending") or [])[:3])))
@@ -4856,13 +4923,26 @@ def _hengan_receipt_decision(start, end, dp, res):
     return True, empty_push_notice(start, end, dp, res), "ok"
 
 
+def split_waiting(deferred):
+    """把扣留项分成（确定未齐套，回查失败未核实）。"""
+    waiting = [d for d in deferred or [] if d.get("waiting")]
+    return [d for d in waiting if not d.get("unverified")], [d for d in waiting if d.get("unverified")]
+
+
+def unverified_text(items):
+    return "%d 车齐套未核实（回查接口失败），已先扣住，等下一轮再查" % len(items) if items else ""
+
+
 def _dispatch_scheduled_empty_notices(start, end, dp, res, state, skip_chatids=None):
     """按平台独立判定并分发空回执：安得看安得完整度，恒安看恒安自身状态，不再互相错报。"""
     all_plats = route_platforms("annto")
     has_hengan = "hengan" in all_plats
-    an_complete = bool(state.get("dataComplete", True))
+    # 有车没核实成齐套时，不能回「无新发货信息」
+    _, unverified = split_waiting((res or {}).get("deferred"))
+    an_errors = list(state.get("accountErrors") or []) + ([unverified_text(unverified)] if unverified else [])
+    an_complete = bool(state.get("dataComplete", True)) and not unverified
     an_note = (empty_push_notice(start, end, dp, res) if an_complete
-               else incomplete_push_notice(start, end, dp, state.get("accountErrors") or []))
+               else incomplete_push_notice(start, end, dp, an_errors))
     if has_hengan:
         hg_send, hg_note, hg_reason = _hengan_receipt_decision(start, end, dp, res)
     else:
@@ -4907,7 +4987,7 @@ def _run_scheduled_push(dp, trigger):
     except LedgerCorruptError as exc:
         log("scheduled push aborted: ledger corrupt: %s" % exc)
         return {"ok": False, "sent": 0, "ledgerCorrupt": True, "message": "已停止定时推送：%s" % exc}
-    start, end = range_to_dates(dp.get("range") or "yesterday")
+    start, end = range_to_dates(dp.get("range") or "last3d")
     extra = {}
     codes = [str(c).strip() for c in (dp.get("statusCodes") or []) if str(c).strip()]
     if codes:
@@ -4959,7 +5039,7 @@ def _push_runtime_info(dp):
     now = datetime.datetime.now()
     info = {"enabled": bool(dp.get("enabled")),
             "mode": dp.get("mode") if dp.get("mode") in ("interval", "daily") else "interval",
-            "range": dp.get("range") or "yesterday",
+            "range": dp.get("range") or "last3d",
             "statusCodes": list(dp.get("statusCodes") or [])}
     with RUNTIME_LOCK:
         info["lastPushAt"] = RUNTIME.get("lastPushAt") or ""
@@ -5078,7 +5158,10 @@ NO_NEW_REPLY = "无新发货信息"
 
 def skipped_reply_text(res):
     """无车可发时的群回复：默认只回「无新发货信息」；若有车在等本轮 CP 全部装车/在途，附上简短原因。"""
-    hold = [d for d in ((res or {}).get("deferred") or []) if d.get("waiting")]
+    hold, unverified = split_waiting((res or {}).get("deferred"))
+    if unverified:
+        return "本轮数据不完整（%s%s）" % (unverified_text(unverified),
+                                    "；另有 %d 车未齐套" % len(hold) if hold else "")
     if not hold:
         return NO_NEW_REPLY
     parts = []
@@ -5174,7 +5257,7 @@ def handle_test_command(text):
         blocked_txt = ("\n默认不自动发群 %d 车（%s，需在操作台手动勾选后发送）" % (
             blocked_n, "、".join(sorted({clean(r.get("服务平台")) for r in rows if not r.get("_sent") and r.get("_autoSendBlocked")})))
             if blocked_n else "")
-        waiting = [d for d in deferred if d.get("waiting")]
+        waiting, unverified = split_waiting(deferred)
         wait_txt = ""
         if waiting:
             wait_txt = "\n待本轮 CP 全部装车/在途后再发 %d 车：%s" % (
@@ -5659,7 +5742,7 @@ class Handler(BaseHTTPRequestHandler):
             state = run_export_data(req["start"], req["end"], req["include_pending"], trigger="console",
                                     param_extra=req["param_extra"], filter_echo=req["echo"],
                                     tag_suffix=tag_suffix, save_local=False, job_id=job_id,
-                                    account_keys=req["account_keys"])
+                                    account_keys=req["account_keys"], workspace=req["workspace"])
         except JobCancelledError as exc:
             self._send_json({"ok": False, "cancelled": True, "message": str(exc)}, 200)
             return
