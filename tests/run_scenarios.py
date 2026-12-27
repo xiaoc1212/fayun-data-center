@@ -221,7 +221,8 @@ def run(app_dir):
     work = tempfile.mkdtemp(prefix="console-test-")
     try:
         target, export_dir = prepare(os.path.abspath(app_dir), work)
-        os.environ.pop("CONSOLE_LIVE", None)
+        for name in ("CONSOLE_LIVE", "CONSOLE_DATA_DIR", "CONSOLE_EXPORT_DIR"):
+            os.environ.pop(name, None)   # 数据只写进这份临时副本
         sys.path.insert(0, target)
         import server as S
         dt, tm = fake_modules()

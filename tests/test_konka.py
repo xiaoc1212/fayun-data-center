@@ -9,6 +9,7 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import sandbox  # noqa: E402,F401  必须先于程序模块
 import konka_accounts as KA  # noqa: E402
 import konka_console as KC  # noqa: E402
 import server  # noqa: E402

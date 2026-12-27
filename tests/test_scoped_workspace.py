@@ -6,6 +6,7 @@ from unittest import mock
 
 from openpyxl import load_workbook
 
+import sandbox  # noqa: E402,F401  必须先于程序模块
 import cases
 import hengan_console as H
 import manual_export

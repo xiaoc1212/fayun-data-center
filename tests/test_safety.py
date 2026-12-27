@@ -10,6 +10,7 @@ from unittest import mock
 
 APP = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, APP)
+import sandbox  # noqa: E402,F401  必须先于程序模块
 import runtime_env  # noqa: E402
 import wecom_bot  # noqa: E402
 

@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import sandbox  # noqa: E402,F401  必须先于程序模块
 import cases
 from annto_client import AnntoAccountPool, AnntoError
 from query_scope import annto_request
