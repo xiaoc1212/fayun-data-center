@@ -107,6 +107,7 @@ def unified_accounts(S):
         default_name = "青佳" if a["id"] == "main" and "青佳" in a["name"] else ("智链" if a["id"] == "zhilian" and "智链" in a["name"] else a["name"])
         remark = remarks.get(("annto", a["id"])) or ""
         login_user = _clean(a.get("loginUser"))
+        login_acct = _clean(a.get("loginAccount")) or login_user
         raw_detail = a.get("message") or ("已存凭据" if has_cookie else "尚未登录")
         detail = ("已登录：%s · %s" % (login_user, raw_detail)) if login_user else raw_detail
         out.append({
@@ -118,8 +119,9 @@ def unified_accounts(S):
             "remark": remark,
             "fullName": a["name"],
             "loginUser": login_user,
-            "loginAccount": login_user,
-            "identityKey": login_user.lower(),
+            "loginAccount": login_acct,
+            "displayName": _clean(a.get("displayName")),
+            "identityKey": login_acct.lower(),
             "carriers": a.get("carriers") or [],
             "scopeText": "；".join(scope_parts) if scope_parts else "全部平台（不含佛山发群）",
             "status": status,

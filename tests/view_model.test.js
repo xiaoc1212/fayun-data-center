@@ -79,6 +79,75 @@ const tests = {
     const got = VM.reconcileDrafts({ a: { base: "m-a", text: "1" }, b: { base: "旧", text: "2" }, z: { base: "", text: "3" } }, units);
     assert.deepStrictEqual(got, { keep: { a: { base: "m-a", text: "1" } }, lost: { b: "2" } });
   },
+  "分群站点池拆分芜湖基干与芜湖清水、排除仅导Excel并收编新站点"() {
+    const pool = VM.sitePool("annto", [
+      { platform: "annto", site: "南京基干中心" },
+      { platform: "annto", site: "佛山基干中心" },
+      { platform: "annto", site: "滁州基干中心" },
+    ], ["合肥基干中心", "芜湖清水基干中心"], ["佛山基干中心"]);
+    const keys = pool.map(s => s.key);
+    assert(keys.includes("芜湖基干") && keys.includes("芜湖清水"));
+    assert(keys.includes("南京"));
+    assert(!keys.includes("佛山"));
+    assert.strictEqual(keys.filter(k => k === "滁州").length, 1);
+  },
+  "分群唯一归属：被别群选走的不能重选，取消旧宽词自动展开释放"() {
+    const pool = VM.sitePool("annto", [], [], ["佛山基干中心"]);
+    const routes = [
+      { groupName: "无锡测试", platform: "annto", sites: ["无锡"], isDefault: false },
+      { groupName: "芜湖合肥测试", platform: "annto", sites: ["芜湖", "合肥", "滁州"], isDefault: true },
+      { groupName: "新分群", platform: "annto", sites: [], isDefault: false },
+    ];
+    let own = VM.siteOwners(routes, "annto", pool);
+    assert.strictEqual(own.owners["无锡"], 0);
+    assert.strictEqual(own.owners["芜湖基干"], 1);
+    assert.strictEqual(own.owners["芜湖清水"], 1);
+    assert.strictEqual(own.owners["武汉"], -1);
+    // 已被 0 号群选走的「无锡」，在 2 号群里点击无效（唯一归属）
+    const wuxi = pool.find(s => s.key === "无锡");
+    const ignored = VM.toggleRouteSite(routes, 2, wuxi, pool);
+    assert.deepStrictEqual(ignored[2].sites, []);
+    // 在 1 号群取消「芜湖清水」，旧关键词「芜湖」自动展开为「芜湖基干」，释放「芜湖清水」
+    const qs = pool.find(s => s.key === "芜湖清水");
+    const split = VM.toggleRouteSite(routes, 1, qs, pool);
+    assert(split[1].sites.includes("芜湖基干") && !split[1].sites.includes("芜湖"));
+    assert.strictEqual(VM.siteOwners(split, "annto", pool).owners["芜湖清水"], -1);
+    // 释放后的「芜湖清水」可被 2 号群选中
+    const moved = VM.toggleRouteSite(split, 2, qs, pool);
+    assert.strictEqual(VM.siteOwners(moved, "annto", pool).owners["芜湖清水"], 2);
+    assert.strictEqual(VM.matchRoute(moved, "annto", "芜湖清水基干中心").index, 2);
+    assert.strictEqual(VM.matchRoute(moved, "annto", "芜湖基干中心").index, 1);
+  },
+  "恒安通配星号取消单基地时自动展开其余基地"() {
+    const pool = VM.sitePool("hengan", [], [], []);
+    const routes = [{ groupName: "恒安测试", platform: "hengan", sites: ["*"], isDefault: false }];
+    const sd = pool.find(s => s.key === "山东基地");
+    const next = VM.toggleRouteSite(routes, 0, sd, pool);
+    assert.deepStrictEqual(next[0].sites.sort(), ["上虞基地", "芜湖基地"]);
+    assert.strictEqual(VM.siteOwners(next, "hengan", pool).owners["山东基地"], -1);
+  },
+  "分群模拟沙盘实时按编辑中规则分箱，并带入手改文案和兜底标记"() {
+    const routes = [
+      { groupName: "无锡测试", platform: "annto", sites: ["无锡"], chatId: "c1", isDefault: false },
+      { groupName: "芜湖合肥测试", platform: "annto", sites: ["合肥"], chatId: "", isDefault: true },
+      { groupName: "空新群", platform: "annto", sites: [], chatId: "", isDefault: false },
+    ];
+    const sample = [
+      { id: "u1", platform: "annto", site: "无锡基干中心", code: "ready", label: "可发", message: "原文1" },
+      { id: "u2", platform: "annto", site: "临沂配送中心", code: "held", label: "未齐套", message: "原文2" },
+      { id: "u3", platform: "hengan", site: "山东基地", code: "ready", label: "可发", message: "恒安1" },
+    ];
+    const sim = VM.simulateRoutes(routes, sample, { u1: { text: "手改1" } });
+    assert.strictEqual(sim.groups[0].items.length, 1);
+    assert.strictEqual(sim.groups[0].items[0].text, "手改1");
+    assert.strictEqual(sim.groups[0].items[0].via, "match");
+    assert.strictEqual(sim.groups[1].items.length, 1);
+    assert.strictEqual(sim.groups[1].items[0].via, "default");
+    assert.strictEqual(sim.groups[1].heldCount, 1);
+    assert.strictEqual(sim.groups[2].items.length, 0);
+    assert.strictEqual(sim.unmatched.length, 1);
+    assert.strictEqual(sim.unmatched[0].unit.id, "u3");
+  },
 };
 let failed = 0;
 for (const [name, run] of Object.entries(tests)) {

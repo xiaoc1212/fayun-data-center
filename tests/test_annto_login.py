@@ -125,5 +125,73 @@ class Push(TF.Workspace):
         network.post.assert_not_called()
 
 
+class DisplayName(unittest.TestCase):
+    def test_extract_and_format_annto_display_name(self):
+        self.assertEqual(AC.extract_annto_display_name("张佐明"), "张佐明")
+        self.assertEqual(AC.extract_annto_display_name('{"name":"张佐明"}'), "张佐明")
+        self.assertEqual(AC.extract_annto_display_name("https://el.annto.com/#/home"), "")
+        self.assertEqual(AC.extract_annto_display_name("首页"), "")
+        self.assertEqual(AC.extract_annto_display_name("工作台"), "")
+        self.assertEqual(AC.format_annto_login_user("张佐明", "hc000870"), "张佐明（hc000870）")
+        self.assertEqual(AC.format_annto_login_user("", "hc000870"), "hc000870")
+        self.assertEqual(AC.format_annto_login_user("张佐明", ""), "张佐明")
+
+    def test_save_preserves_display_name_for_same_user_and_clears_on_switch(self):
+        import os
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            p = os.path.join(tmp, "cookies.json")
+            c = AC.AnntoClient(cookies_path=p)
+            c.save(VALID, source="edge-cdp", display_name="张佐明")
+            cs = c.cookie_summary()
+            self.assertEqual(cs["displayName"], "张佐明")
+            self.assertEqual(cs["loginAccount"], "hc000870")
+            self.assertEqual(cs["loginUser"], "张佐明（hc000870）")
+            # 同账号刷新未传 display_name 时保留已存中文名
+            c.save(VALID, source="chrome-cdp")
+            self.assertEqual(c.cookie_summary()["displayName"], "张佐明")
+            # 换成另一个账号登录且未传 display_name 时清空旧中文名，避免张冠李戴
+            other = LEFTOVER + [cookie("midea_auth", NOW + 3600), cookie("apmUser", NOW + 3600, value="hc2201855847_0090")]
+            c.save(other, source="edge-cdp")
+            cs2 = c.cookie_summary()
+            self.assertEqual(cs2["displayName"], "")
+            self.assertEqual(cs2["loginUser"], "hc2201855847_0090")
+
+    def test_cdp_reads_display_name_and_unified_accounts_shows_it_without_false_duplicate(self):
+        box = {}
+
+        def send(text):
+            box.update(json.loads(text))
+
+        def recv():
+            if box["method"] == "Runtime.evaluate":
+                expr = (box.get("params") or {}).get("expression") or ""
+                val = AC.PAGE_URL if expr == "location.href" else json.dumps({"name": "张佐明"}, ensure_ascii=False)
+                return json.dumps({"id": box["id"], "result": {"result": {"value": val}}})
+            return json.dumps({"id": box["id"], "result": {"cookies": VALID}})
+
+        ws = types.SimpleNamespace(send=send, recv=recv, close=lambda: None)
+        with mock.patch.dict(sys.modules, websocket=types.SimpleNamespace(create_connection=lambda *a, **k: ws)), \
+                mock.patch.object(AC, "_cdp_alive", return_value=True), \
+                mock.patch.object(AC, "_pick_annto_target", return_value={"webSocketDebuggerUrl": "ws://x"}):
+            res = AC.read_cookies_via_cdp(reload_page=False)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["displayName"], "张佐明")
+
+        # 两个不同承运商账号同名（同一人管理两号）不应被误判成重复登录同一账号
+        pool = AC.AnntoAccountPool()
+        accs = pool.enabled_accounts()
+        accs[0]["client"]._cookies = VALID
+        accs[0]["client"]._meta = {"savedAt": "2030-01-01 00:00:00", "displayName": "张佐明"}
+        accs[1]["client"]._cookies = LEFTOVER + [cookie("midea_auth", NOW + 3600), cookie("apmUser", NOW + 3600, value="hc2201855847_0090")]
+        accs[1]["client"]._meta = {"savedAt": "2030-01-01 00:00:00", "displayName": "张佐明"}
+        with mock.patch.object(S, "ANNTO", pool):
+            main, zhilian = [a for a in W.unified_accounts(S) if a["platform"] == "annto"]
+        self.assertEqual(main["loginUser"], "张佐明（hc000870）")
+        self.assertEqual(zhilian["loginUser"], "张佐明（hc2201855847_0090）")
+        self.assertEqual(main["duplicateOf"], "")
+        self.assertEqual(zhilian["duplicateOf"], "")
+
+
 if __name__ == "__main__":
     unittest.main()

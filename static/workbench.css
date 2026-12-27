@@ -424,3 +424,30 @@ button.lk.pl{color:#1551B5}
   .nv.site small{font-size:11px}
   .in{max-width:100%}
 }
+
+/* ==================== 账号登录人 & 分群与模拟沙盘 ==================== */
+.acc-who{color:#0E3C8A;font-weight:600;margin-bottom:2px}
+.grp-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(440px,100%),1fr));gap:12px}
+.grp-card{display:flex;flex-direction:column;gap:10px;padding:14px}
+.grp-hd{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.grp-name{flex:1 1 150px;font-weight:600}
+.grp-plat{flex:none;width:116px}
+.grp-sec{display:flex;flex-direction:column;gap:6px}
+.site-pool{display:flex;flex-wrap:wrap;gap:6px}
+.site-chip{min-height:30px;padding:0 11px;border:1px solid #C5CDD2;border-radius:6px;background:#fff;color:#1A2227;font-size:13px;transition:background .12s,border-color .12s,color .12s}
+.site-chip:hover:not(:disabled){border-color:#1551B5;background:#F2F6FD;color:#0E3C8A}
+.site-chip.on{border-color:#1551B5;background:#1551B5;color:#fff;font-weight:600}
+.site-chip.on:hover:not(:disabled){background:#0E3C8A;border-color:#0E3C8A;color:#fff}
+.site-chip.taken,.site-chip.taken:disabled{border-color:#E2E6E9;background:#EEF1F3;color:#9CA6AD;opacity:1;cursor:not-allowed}
+.grp-ft{display:flex;flex-direction:column;gap:8px;padding-top:8px;border-top:1px solid #E8ECEE}
+.grp-bind summary{font-size:12px;list-style:none}
+.grp-bind summary::-webkit-details-marker{display:none}
+.grp-bind-in{display:flex;flex-direction:column;gap:6px;margin-top:8px}
+.sim-box{gap:12px}
+.sim-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(380px,100%),1fr));gap:12px;align-items:start}
+.sim-card{border:1px solid #DCE2E6;border-radius:8px;background:#FAFBFD;padding:12px;display:flex;flex-direction:column;gap:8px;min-width:0}
+.sim-card.warn{border-color:#E2B48C;background:#FDF6EE}
+.sim-hd{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:4px 10px;padding-bottom:6px;border-bottom:1px solid #E5EAEE}
+.sim-list{display:flex;flex-direction:column;gap:8px;max-height:460px;overflow-y:auto;padding-right:2px}
+.sim-item{border:1px solid #E1E6EA;border-radius:6px;background:#fff;padding:8px 10px;display:flex;flex-direction:column;gap:6px}
+.sim-msg{margin:0;padding:8px 10px;border-radius:5px;background:#F5F7F9;border:1px solid #E6EAEC;font:12px/1.55 'PingFang SC','Microsoft YaHei UI','Microsoft YaHei',sans-serif;white-space:pre-wrap;overflow-wrap:anywhere}

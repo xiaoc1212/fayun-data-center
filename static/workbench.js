@@ -29,6 +29,8 @@
     setTab: "acc",
     form: {},                // 设置页里还没保存的输入
     routes: null,
+    simScope: "all",
+    simGroup: "all",
     rule: null, rulePv: null,
     init: { step: 0, plats: { annto: true, hengan: true }, n: 0, snap: "", msg: "" },
     imp: null, bundle: "", cmdOut: "",
@@ -39,7 +41,7 @@
 
   var PLAT = { annto: "安得", hengan: "恒安", konka: "康佳 / 新飞" };
   var TAB = { ready: "未发送", check: "需核对", wait: "暂不可发", sent: "已发送", show: "只读" };
-  var VIEWS = ["annto", "hengan", "konka", "tasks", "records", "settings"];
+  var VIEWS = ["annto", "hengan", "konka", "groups", "tasks", "records", "settings"];
 
   // ==================== 小工具 ====================
   function $(id) { return document.getElementById(id); }
@@ -429,7 +431,7 @@
     [].forEach.call(document.querySelectorAll(".nv"), function (b) {
       if (b.getAttribute("data-v") === cur) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current");
     });
-    document.title = (S.view === "confirm" ? "群发预览" : { records:"操作记录", tasks:"自动任务", settings:"系统设置" }[cur] || SOURCES[cur].name) + " · 发运数据中心";
+    document.title = (S.view === "confirm" ? "群发预览" : { groups:"分群与模拟", records:"操作记录", tasks:"自动任务", settings:"系统设置" }[cur] || SOURCES[cur].name) + " · 发运数据中心";
     [["annto", "pillAnnto"], ["hengan", "pillHengan"], ["konka", "pillKonka"]].forEach(function (p) {
       var a = accsOf(p[0]);
       pill(p[1], a.some(needLogin) ? "需登录" : a.some(function (x) { return x.status === "expiring"; }) ? "快到期" : "", "warn");
@@ -471,7 +473,7 @@
       try { keep.s = el.selectionStart; keep.e = el.selectionEnd; } catch (e) { keep.s = null; }
     }
     var scr = [].map.call(page.querySelectorAll("[data-scr]"), function (x) { return [x.getAttribute("data-scr"), x.scrollLeft, x.scrollTop]; });
-    page.innerHTML = S.oldService ? '<section class="card pad" role="alert">页面已更新，请重启操作台服务后刷新本页，以使用按基地查询和手动导出。</section>' : B.has(S.view) ? B.render(S.view) : SOURCES[S.view] ? vPlatform() : { confirm:vConfirm, tasks:vTasks, records:vRecords, settings:vSettings }[S.view]();
+    page.innerHTML = S.oldService ? '<section class="card pad" role="alert">页面已更新，请重启操作台服务后刷新本页，以使用按基地查询和手动导出。</section>' : B.has(S.view) ? B.render(S.view) : SOURCES[S.view] ? vPlatform() : { confirm:vConfirm, groups:vGroups, tasks:vTasks, records:vRecords, settings:vSettings }[S.view]();
     if (S.busy.query) {
       page.querySelectorAll('.query-panel input, .query-panel select, .query-panel button:not([data-a="cancelJobs"])')
         .forEach(function (control) { control.disabled = true; });
@@ -938,9 +940,11 @@
         var s = ST[a.status] || ["", a.status], w = a.loginState === "waiting", v = esc(a.platform + ":" + a.key);
         var t = w ? a.loginMessage || "等你在弹出的窗口里登录" : a.loginState === "failed" ? a.loginMessage : a.detail;
         if (!w && a.status === "online" && /尚未登录/.test(t)) t = "";
+        var who = a.loginUser ? '<div class="acc-who">登录人：' + esc(a.loginUser) + "</div>" : "";
+        var cleanDetail = a.loginUser ? String(t || "").replace("已登录：" + a.loginUser + " · ", "").replace("已登录：" + a.loginUser, "") : t;
         return "<tr><td>" + esc(a.platform === "konka" ? PLAT.konka : a.platformLabel) + "</td><td><b>" + esc(a.name) + "</b>"
           + (a.remark && a.defaultName && a.remark !== a.defaultName ? ' <span class="s">(' + esc(a.defaultName) + ")</span>" : "")
-          + '<div class="s">' + esc(a.scopeText) + '</div></td><td><span class="st ' + s[0] + '">' + esc(s[1]) + "</span></td><td" + (w || a.duplicateOf ? ' class="warn-t"' : "") + ">" + esc(t)
+          + '<div class="s">' + esc(a.scopeText) + '</div></td><td><span class="st ' + s[0] + '">' + esc(s[1]) + "</span></td><td" + (w || a.duplicateOf ? ' class="warn-t"' : "") + ">" + who + esc(cleanDetail)
           + '<div class="s">' + [a.checkedAt ? "上次检测 " + mdhm(a.checkedAt) : "", a.expireAt ? "到期 " + mdhm(a.expireAt) : ""].filter(Boolean).map(esc).join("，") + '</div></td><td><div class="row"><button class="b" data-a="login" data-v="' + v + '"' + (w ? " disabled" : "") + ">" + (w ? "等待登录" : a.status === "nologin" || a.status === "expired" ? "登录" : "重新登录")
           + '</button><button class="b" data-a="loginFresh" data-v="' + v + '"' + (w ? " disabled" : "") + ' title="清空该槽位浏览器登录缓存后打开空白登录页">换号</button>'
           + '<button class="b" data-a="renameAcc" data-v="' + v + '">改备注</button>'
@@ -960,17 +964,147 @@
     }).join("") + '<p class="s">这些规则只供查看，不能在页面上关闭。天数、时间和适用中心都从程序实际配置读取。</p>';
   }
   function routes() {
-    if (!S.routes) S.routes = JSON.parse(JSON.stringify((S.config && S.config.wecom.routes) || [])).map(function (r) { r.words = (r.sites || []).join("、"); return r; });
+    if (!S.routes) S.routes = JSON.parse(JSON.stringify((S.config && S.config.wecom.routes) || [])).map(function (r) {
+      r.sites = Array.isArray(r.sites) ? r.sites.filter(Boolean) : words(r.words);
+      r.words = r.sites.join("、");
+      return r;
+    });
     return S.routes;
   }
-  function sGrp() {
+  function allSimUnits() {
+    return B.units("annto").concat(B.units("hengan"));
+  }
+  function knownMetaSites() {
+    var ms = (S.meta && S.meta.sites) || [];
+    return ms.map(function (x) { return typeof x === "string" ? x : (x && x.name) || ""; }).filter(Boolean);
+  }
+  function excelOnlySites() {
+    return (S.policy && S.policy.excelOnlySites) || (S.config && S.config.excelOnlySites) || ["佛山基干中心"];
+  }
+  function vGroups() {
+    return '<header class="head"><div><h1>分群与模拟发群</h1><div class="s">点选每个群负责的中心（唯一归属，已被别的群选走的自动变灰），下方实时预览每个群收到的模拟消息。</div></div>'
+      + (S.config ? '<div class="row"><button class="b" data-a="rtAdd">+ 新建群</button>'
+        + (S.rtDirty ? '<button class="b" data-a="rtUndo">放弃修改</button>' : "")
+        + '<button class="b1" data-a="rtSave"' + (S.rtDirty ? "" : " disabled") + ">保存分群规则</button></div>" : "")
+      + "</header>" + sGrp(true);
+  }
+  function sGrp(standalone) {
     if (!S.config) return wait();
-    var inp = function (i, k, v, label, more) { return '<input class="in" style="width:100%" id="rt-' + i + "-" + k + '" data-rt="' + i + '" data-k="' + k + '" aria-label="' + label + '" value="' + esc(v) + '" ' + (more || "") + ">"; };
-    return '<section class="card">' + table("grp", 900, [["群", 17], ["平台", 14], ["哪些发货地发到这里", 24], ["群 ChatID", 22], ["没匹配到的也发这里", 13], ["", 10]], routes().map(function (r, i) {
-      return "<tr><td>" + inp(i, "groupName", r.groupName, "群名") + '</td><td><select class="in" id="rt-' + i + '-platform" data-rt="' + i + '" data-k="platform" aria-label="平台">' + [["annto", "安得"], ["hengan", "恒安"], ["konka", "康佳 / 新飞"], ["*", "全部"]].map(function (p) { return '<option value="' + p[0] + '"' + (r.platform === p[0] ? " selected" : "") + ">" + p[1] + "</option>"; }).join("")
-        + "</select></td><td>" + inp(i, "words", r.words, "发货地关键词", 'placeholder="用顿号隔开，* 表示全部"') + "</td><td>" + inp(i, "chatId", r.chatId, "群 ChatID", 'placeholder="还没绑定"')
-        + '</td><td><label class="ck" style="min-height:36px"><input type="checkbox" id="rt-' + i + '-d" data-rt="' + i + '" data-k="isDefault"' + (r.isDefault ? " checked" : "") + '><span class="s">' + (r.chatId ? "已绑定" : '<span class="warn-t">还没绑定</span>') + '</span></label></td><td><button class="lk bad-t" style="min-height:36px" data-a="rtDel" data-v="' + i + '">删除</button></td></tr>';
-    })) + '<div class="note row between"><button class="b" data-a="rtAdd">加一个群</button><div class="row">' + (S.rtDirty ? '<span class="warn-t">改了还没保存</span><button class="b" data-a="rtUndo">放弃修改</button>' : "") + '<button class="b1" data-a="rtSave"' + (S.rtDirty ? "" : " disabled") + '>保存</button></div></div><p class="s note">把机器人拉进群，在群里 @机器人 发“绑定 群名”就会绑定。没绑定的群先不发，绑定后补发，不会发到别的群。康佳 / 新飞现在只展示，配了群也不会发。</p></section>';
+    var VM = window.VM, list = routes(), units = allSimUnits(), ms = knownMetaSites(), ex = excelOnlySites();
+    var platOpts = [["annto", "安得"], ["hengan", "恒安"], ["konka", "康佳 / 新飞"], ["*", "全部"]];
+    var platLbl = { annto: "安得", hengan: "恒安", konka: "康佳 / 新飞", "*": "全部", "": "全部" };
+    var anntoPool = VM.sitePool("annto", units, ms, ex), anntoOwn = VM.siteOwners(list, "annto", anntoPool);
+    var freeAnnto = anntoPool.filter(function (s) { return anntoOwn.owners[s.key] < 0; });
+    var defAnnto = list.find(function (r) { return (!r.platform || r.platform === "*" || r.platform === "annto") && r.isDefault; });
+
+    var h = "";
+    if (S.rtDirty) {
+      h += '<div class="strip info"><span><b>正在试调分群规则（尚未保存）。</b> 下方模拟消息已按当前勾选实时更新，确认无误后点「保存分群规则」生效。</span></div>';
+    }
+    if (!standalone) {
+      h += '<div class="row between"><div><h2>分群规则（唯一归属）</h2><div class="s">被别的群选走的中心会直接变灰，剩下亮起的才是可选的；下方同步模拟发群效果。</div></div>'
+        + '<div class="row"><button class="b" data-a="rtAdd">+ 新建群</button>'
+        + (S.rtDirty ? '<button class="b" data-a="rtUndo">放弃修改</button>' : "")
+        + '<button class="b1" data-a="rtSave"' + (S.rtDirty ? "" : " disabled") + ">保存分群规则</button></div></div>";
+    }
+    h += '<section class="grp-grid">' + list.map(function (r, i) {
+      var plat = r.platform || "annto";
+      var pool = VM.sitePool(plat, units, ms, ex);
+      var own = VM.siteOwners(list, plat, pool);
+      var extras = own.extras[i] || [];
+      var bound = !!String(r.chatId || "").trim();
+      var gname = String(r.groupName || "").trim();
+      var pickedCnt = pool.filter(function (s) { return own.owners[s.key] === i; }).length + extras.length;
+      return '<article class="card grp-card">'
+        + '<div class="grp-hd"><input class="in grp-name" id="rt-' + i + '-groupName" data-rt="' + i + '" data-k="groupName" aria-label="群名" placeholder="输入群名，如 华东群" value="' + esc(r.groupName) + '">'
+        + '<select class="in grp-plat" id="rt-' + i + '-platform" data-rt="' + i + '" data-k="platform" aria-label="平台">'
+        + platOpts.map(function (p) { return '<option value="' + p[0] + '"' + (plat === p[0] ? " selected" : "") + ">" + p[1] + "</option>"; }).join("")
+        + '</select><span class="st ' + (bound ? "sent" : "check") + '">' + (bound ? "已绑定" : "未绑定") + "</span>"
+        + '<button class="lk bad-t" data-a="rtDel" data-v="' + i + '">删除</button></div>'
+        + '<div class="grp-sec"><span class="s">负责的中心（已选 ' + pickedCnt + ' 个' + (r.isDefault ? " · 含兜底" : "") + '）</span>'
+        + '<div class="site-pool">' + pool.map(function (s) {
+          var owner = own.owners[s.key], mine = owner === i, taken = owner >= 0 && !mine;
+          return '<button type="button" class="site-chip' + (mine ? " on" : taken ? " taken" : "") + '" data-a="rtSite" data-v="' + i + "|" + esc(s.key) + '"'
+            + ' aria-pressed="' + (mine ? "true" : "false") + '"' + (taken ? " disabled" : "") + ">"
+            + (mine ? "✓ " : "") + esc(s.label) + "</button>";
+        }).join("") + "</div>"
+        + (extras.length ? '<div class="s" style="margin-top:6px">补充关键词：' + esc(extras.join("、")) + "</div>" : "")
+        + "</div>"
+        + '<div class="grp-ft"><label class="ck"><input type="checkbox" id="rt-' + i + '-d" data-rt="' + i + '" data-k="isDefault"' + (r.isDefault ? " checked" : "") + '><span>没单独选到的中心也发这里（兜底）</span></label>'
+        + '<details class="grp-bind"><summary class="lk">群绑定与自定义词</summary><div class="grp-bind-in">'
+        + '<div class="row"><input class="in" style="flex:1 1 180px" id="rt-' + i + '-chatId" data-rt="' + i + '" data-k="chatId" aria-label="群 ChatID" placeholder="群 ChatID（可群内 @机器人 自动填）" value="' + esc(r.chatId) + '">'
+        + '<button class="sb" data-a="rtCopyBind" data-v="' + esc(gname) + '"' + (gname ? "" : " disabled") + '>复制「绑定 ' + esc(gname || "群名") + "」口令</button></div>"
+        + '<input class="in" style="width:100%" id="rt-' + i + '-words" data-rt="' + i + '" data-k="words" aria-label="完整关键词" placeholder="手工补充关键词（用顿号隔开）" value="' + esc(r.words) + '">'
+        + "</div></details></div></article>";
+    }).join("") + "</section>";
+
+    if (freeAnnto.length) {
+      h += '<div class="s" style="padding:0 2px">' + (defAnnto
+        ? "未单独勾选的安得中心（" + esc(freeAnnto.map(function (s) { return s.label; }).join("、")) + "）会自动走兜底群「<b>" + esc(defAnnto.groupName || "未命名") + "</b>」。"
+        : '<span class="warn-t">⚠ ' + esc(freeAnnto.map(function (s) { return s.label; }).join("、")) + " 尚未归入任何群且没有设兜底，这些中心的车不会发群。</span>")
+        + "（" + esc(ex.join("、")) + " 仅导出 Excel，不参与分群发群。）</div>";
+    }
+
+    // ---- 下半区：实时模拟发群沙盘 ----
+    var sim = VM.simulateRoutes(list, units, S.drafts);
+    var totAll = units.length;
+    var totReady = sim.groups.reduce(function (a, g) { return a + g.readyCount; }, 0) + sim.unmatched.filter(function (x) { return x.bucket === "ready"; }).length;
+    var totHeld = sim.groups.reduce(function (a, g) { return a + g.heldCount; }, 0) + sim.unmatched.filter(function (x) { return x.bucket === "held"; }).length;
+    var totSent = sim.groups.reduce(function (a, g) { return a + g.sentCount; }, 0) + sim.unmatched.filter(function (x) { return x.bucket === "sent"; }).length;
+    var keepItem = function (x) { return S.simScope === "all" || x.bucket === S.simScope; };
+    var sortItems = function (arr) {
+      var ord = { ready: 0, held: 1, sent: 2 };
+      return arr.slice().sort(function (a, b) { return (ord[a.bucket] - ord[b.bucket]) || String(b.unit.time || "").localeCompare(String(a.unit.time || "")); });
+    };
+
+    h += '<section class="card pad col sim-box"><div class="row between"><div><h2>模拟发群预览' + (S.ov && S.ov.testMode ? ' <span class="mini">测试模式 · 不会真发</span>' : "") + '</h2>'
+      + '<div class="s">基于当前已拉取的数据（安得 ' + B.units("annto").length + " 辆 · 恒安 " + B.units("hengan").length + " 趟），实时模拟各个群会收到的消息。</div></div>"
+      + '<div class="vseg" role="group" aria-label="模拟范围">'
+      + [["all", "全部 " + totAll], ["ready", "本次将发 " + totReady], ["held", "暂扣留/未发车 " + totHeld], ["sent", "已发送 " + totSent]].map(function (t) {
+        return '<button data-a="simScope" data-v="' + t[0] + '" aria-pressed="' + (S.simScope === t[0]) + '">' + t[1] + "</button>";
+      }).join("") + "</div></div>";
+
+    if (!totAll) {
+      h += '<div class="blank">当前还没有拉取到安得或恒安数据，先获取一次数据就能在这里实时看各群的模拟发群效果。<div class="row" style="justify-content:center;margin-top:12px">'
+        + '<button class="b1" data-a="go" data-v="annto">去安得页获取数据</button><button class="b" data-a="go" data-v="hengan">去恒安页获取数据</button></div></div>';
+    } else {
+      var gChips = '<div class="sg"><span class="sg-lbl">查看分群</span><button data-a="simGroup" data-v="all" aria-pressed="' + (S.simGroup === "all") + '">全部群（' + sim.groups.length + "）</button>"
+        + sim.groups.map(function (g) {
+          var n = g.items.filter(keepItem).length;
+          return '<button data-a="simGroup" data-v="' + g.index + '" aria-pressed="' + (String(S.simGroup) === String(g.index)) + '">' + esc(g.groupName) + " (" + n + ")</button>";
+        }).join("")
+        + (sim.unmatched.length ? '<button data-a="simGroup" data-v="unmatched" aria-pressed="' + (S.simGroup === "unmatched") + '">未匹配群 (' + sim.unmatched.filter(keepItem).length + ")</button>" : "")
+        + "</div>";
+      h += gChips;
+
+      var renderEntries = function (entries) {
+        var shown = sortItems(entries.filter(keepItem));
+        if (!shown.length) return '<p class="s" style="padding:10px 0">当前筛选下这个群没有消息。</p>';
+        return '<div class="sim-list">' + shown.map(function (x) {
+          var u = x.unit;
+          var stCls = x.bucket === "ready" ? "ready" : x.bucket === "sent" ? "sent" : "held";
+          return '<div class="sim-item"><div class="row between"><div class="row"><b class="pl">' + esc(u.plate || u.driver || "-") + "</b>"
+            + '<span class="vd ' + stCls + '">' + esc(u.label) + "</span>"
+            + (x.via === "default" ? '<span class="mini">兜底命中</span>' : "")
+            + '</div><span class="s">' + esc(u.site) + (u.time ? " · " + esc(mdhm(u.time)) : "") + "</span></div>"
+            + (x.text ? '<pre class="sim-msg">' + esc(x.text) + "</pre>" : '<div class="s">未发车，发车后生成群消息。</div>')
+            + "</div>";
+        }).join("") + "</div>";
+      };
+
+      var showGroups = sim.groups.filter(function (g) { return S.simGroup === "all" || String(S.simGroup) === String(g.index); });
+      h += '<div class="sim-grid">' + showGroups.map(function (g) {
+        return '<section class="sim-card"><div class="sim-hd"><div><b>' + esc(g.groupName) + '</b> <span class="mini">' + esc(platLbl[g.platform] || "全部") + "</span>"
+          + (g.bound ? "" : ' <span class="warn-t s">未绑定</span>') + '</div><div class="s">将发 <b>' + g.readyCount + "</b> · 扣留 " + g.heldCount + " · 已发 " + g.sentCount + "</div></div>"
+          + renderEntries(g.items) + "</section>";
+      }).join("");
+      if (sim.unmatched.length && (S.simGroup === "all" || S.simGroup === "unmatched")) {
+        h += '<section class="sim-card warn"><div class="sim-hd"><div><b class="bad-t">未匹配到任何群（不会发送）</b></div><div class="s">共 ' + sim.unmatched.length + " 辆</div></div>"
+          + renderEntries(sim.unmatched) + "</section>";
+      }
+      h += "</div>";
+    }
+    return h + "</section>";
   }
 
   function sPush() {
@@ -1305,16 +1439,32 @@
       });
     },
 
-    rtAdd: function () { routes().push({ groupName: "", platform: "annto", words: "", chatId: "", isDefault: false }); S.rtDirty = true; render(); },
-    rtDel: function (v) { routes().splice(+v, 1); S.rtDirty = true; render(); },
-    rtUndo: function () { S.routes = null; S.rtDirty = false; render(); },
+    rtAdd: function () { routes().push({ groupName: "", platform: "annto", sites: [], words: "", chatId: "", isDefault: false }); S.rtDirty = true; render(); },
+    rtDel: function (v) { routes().splice(+v, 1); if (String(S.simGroup) === String(v)) S.simGroup = "all"; S.rtDirty = true; render(); },
+    rtUndo: function () { S.routes = null; S.rtDirty = false; S.simGroup = "all"; render(); },
+    rtSite: function (v) {
+      var p = String(v || "").split("|"), idx = +p[0], key = p.slice(1).join("|"), list = routes(), r = list[idx];
+      if (!r) return;
+      var pool = window.VM.sitePool(r.platform || "annto", allSimUnits(), knownMetaSites(), excelOnlySites());
+      var site = pool.find(function (s) { return s.key === key; });
+      if (!site) return;
+      S.routes = window.VM.toggleRouteSite(list, idx, site, pool);
+      S.rtDirty = true;
+      render();
+    },
+    rtCopyBind: function (v) { if (v) C.copyText("绑定 " + v); },
+    simScope: function (v) { S.simScope = v || "all"; render(); },
+    simGroup: function (v) { S.simGroup = v || "all"; render(); },
     rtSave: function () {
       var seen = {}, bad = "";
       var out = routes().map(function (r) {
-        var n = r.groupName.trim();
-        if (!n) bad = "有一个群没填名字。"; else if (seen[n]) bad = "“" + n + "”写了两次，群名不能重复。";
+        var n = String(r.groupName || "").trim();
+        var kws = words(r.words);
+        if (!n) bad = "有一个群没填名字。";
+        else if (seen[n]) bad = "“" + n + "”写了两次，群名不能重复。";
+        else if (!kws.length && !r.isDefault) bad = "“" + n + "”还没有勾选任何中心（如果只用来兜底，请勾选「没单独选到的中心也发这里」）。";
         seen[n] = 1;
-        return { groupName: n, platform: r.platform, sites: words(r.words), chatId: String(r.chatId || "").trim(), isDefault: !!r.isDefault, boundAt: r.boundAt || "" };
+        return { groupName: n, platform: r.platform, sites: kws, chatId: String(r.chatId || "").trim(), isDefault: !!r.isDefault, boundAt: r.boundAt || "" };
       });
       if (bad) { say(bad, true); return; }
       saveConfig({ wecom: { routes: out } }, []);
@@ -1448,8 +1598,12 @@
       onField(el);
     } else if (el.hasAttribute("data-form")) S.form[el.getAttribute("data-form")] = el.type === "checkbox" ? el.checked : el.value;
     else if (el.hasAttribute("data-rt")) {
-      routes()[+el.getAttribute("data-rt")][el.getAttribute("data-k")] = el.type === "checkbox" ? el.checked : el.value;
+      if (el.type === "checkbox" || el.tagName === "SELECT") return;
+      var r = routes()[+el.getAttribute("data-rt")], rk = el.getAttribute("data-k");
+      r[rk] = el.value;
+      if (rk === "words") r.sites = words(r.words);
       if (!S.rtDirty) { S.rtDirty = true; if (!e.isComposing) render(); }
+      else if (rk === "words" && !e.isComposing) render();
     } else if (el.hasAttribute("data-rule")) {
       S.rule[el.getAttribute("data-rule")] = el.value;
       if (S.rulePv && !e.isComposing) { S.rulePv = null; render(); }     // 改了条件就要重新预览
@@ -1477,6 +1631,13 @@
     else if (c === "ack") { S.cf.ack = el.checked; render(); }
     else if (c === "initPlat") { S.init.plats[v] = el.checked; render(); }
     else if (el.hasAttribute("data-f") && (el.type === "date" || el.tagName === "SELECT")) onField(el);
+    else if (el.hasAttribute("data-rt") && (el.type === "checkbox" || el.tagName === "SELECT")) {
+      var rr = routes()[+el.getAttribute("data-rt")], rrk = el.getAttribute("data-k");
+      rr[rrk] = el.type === "checkbox" ? el.checked : el.value;
+      if (rrk === "platform") { rr.sites = []; rr.words = ""; }
+      S.rtDirty = true;
+      render();
+    }
     else if (el.hasAttribute("data-draw")) render();
   });
 

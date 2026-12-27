@@ -111,6 +111,197 @@
 
   function sum(units, key) { return units.reduce(function (a, u) { return a + Number(u[key] || 0); }, 0); }
 
+  // ==================== 分群唯一归属与模拟发群 ====================
+  var BASE_SITES = {
+    annto: [
+      { key: "无锡", label: "无锡", full: "无锡基干中心" },
+      { key: "芜湖基干", label: "芜湖基干", full: "芜湖基干中心" },
+      { key: "芜湖清水", label: "芜湖清水", full: "芜湖清水基干中心" },
+      { key: "合肥", label: "合肥", full: "合肥基干中心" },
+      { key: "滁州", label: "滁州", full: "滁州服务中心" },
+      { key: "武汉", label: "武汉", full: "武汉基干中心" },
+      { key: "重庆", label: "重庆", full: "重庆基干中心" },
+      { key: "潍坊", label: "潍坊", full: "潍坊配送中心" },
+      { key: "临沂", label: "临沂", full: "临沂配送中心" }
+    ],
+    hengan: [
+      { key: "山东基地", label: "山东基地", full: "山东基地" },
+      { key: "上虞基地", label: "上虞基地", full: "上虞基地" },
+      { key: "芜湖基地", label: "芜湖基地", full: "芜湖基地" }
+    ],
+    konka: [
+      { key: "康佳", label: "康佳", full: "康佳" },
+      { key: "新飞", label: "新飞", full: "新飞" }
+    ]
+  };
+
+  function routeSites(r) {
+    if (!r) return [];
+    var raw = Array.isArray(r.sites) ? r.sites : String(r.words || "").split(/[,，、;；\s]+/);
+    var out = [];
+    raw.forEach(function (x) {
+      var s = String(x || "").trim();
+      if (s && out.indexOf(s) < 0) out.push(s);
+    });
+    return out;
+  }
+
+  function routeForPlatform(r, platform) {
+    var rp = String((r && r.platform) || "").trim();
+    return rp === "" || rp === "*" || rp === platform;
+  }
+
+  function normalizeSite(platform, raw) {
+    var s = String(raw || "").trim();
+    if (!s) return null;
+    if (platform === "annto") {
+      if (/芜湖清水/.test(s)) return { key: "芜湖清水", label: "芜湖清水", full: s.indexOf("中心") >= 0 ? s : "芜湖清水基干中心" };
+      if (/芜湖/.test(s)) return { key: "芜湖基干", label: "芜湖基干", full: s.indexOf("中心") >= 0 ? s : "芜湖基干中心" };
+      var k = s.replace(/(基干|服务|配送)中心$/, "") || s;
+      return { key: k, label: k, full: s };
+    }
+    if (platform === "hengan") {
+      var b = s.replace(/基地$/, "") + "基地";
+      return { key: b, label: b, full: b };
+    }
+    return { key: s, label: s, full: s };
+  }
+
+  function sitePool(platform, units, metaSites, excelOnlySites) {
+    if (!platform || platform === "*") {
+      var merged = [], seenAll = {};
+      ["annto", "hengan"].forEach(function (p) {
+        sitePool(p, units, metaSites, excelOnlySites).forEach(function (item) {
+          if (!seenAll[item.key]) { seenAll[item.key] = 1; merged.push(item); }
+        });
+      });
+      return merged;
+    }
+    var excl = (excelOnlySites || []).map(function (x) { return String(x || "").trim(); }).filter(Boolean);
+    var excluded = function (obj) {
+      return excl.some(function (e) { return e === obj.full || obj.full.indexOf(e) >= 0 || e.indexOf(obj.key) >= 0; });
+    };
+    var out = [], seen = {};
+    function pushRaw(raw) {
+      var obj = typeof raw === "string" ? normalizeSite(platform, raw) : raw;
+      if (!obj || !obj.key || seen[obj.key] || (platform === "annto" && excluded(obj))) return;
+      seen[obj.key] = 1;
+      out.push({ key: obj.key, label: obj.label, full: obj.full });
+    }
+    (BASE_SITES[platform] || []).forEach(pushRaw);
+    (units || []).forEach(function (u) {
+      if (u && u.platform === platform && u.site) pushRaw(u.site);
+    });
+    if (platform === "annto") (metaSites || []).forEach(pushRaw);
+    return out;
+  }
+
+  function kwMatchesSite(kw, site) {
+    return kw === "*" || site.full.indexOf(kw) >= 0 || site.key.indexOf(kw) >= 0;
+  }
+
+  function matchRoute(routes, platform, site) {
+    var s = String(site || "").trim(), fallback = null;
+    for (var i = 0; i < (routes || []).length; i++) {
+      var r = routes[i];
+      if (!routeForPlatform(r, platform)) continue;
+      var kws = routeSites(r);
+      if (kws.length && (kws.indexOf("*") >= 0 || kws.some(function (k) { return s.indexOf(k) >= 0; }))) {
+        return { route: r, index: i, via: "match" };
+      }
+      if (r.isDefault && !fallback) fallback = { route: r, index: i, via: "default" };
+    }
+    return fallback;
+  }
+
+  function siteOwners(routes, platform, pool) {
+    var owners = {}, extras = {};
+    (pool || []).forEach(function (s) { owners[s.key] = -1; });
+    (pool || []).forEach(function (s) {
+      for (var i = 0; i < (routes || []).length; i++) {
+        var r = routes[i];
+        if (!routeForPlatform(r, platform)) continue;
+        var kws = routeSites(r);
+        if (kws.length && kws.some(function (k) { return kwMatchesSite(k, s); })) {
+          owners[s.key] = i;
+          break;
+        }
+      }
+    });
+    (routes || []).forEach(function (r, i) {
+      if (!routeForPlatform(r, platform)) return;
+      extras[i] = routeSites(r).filter(function (k) {
+        return k !== "*" && !(pool || []).some(function (s) { return kwMatchesSite(k, s); });
+      });
+    });
+    return { owners: owners, extras: extras };
+  }
+
+  function toggleRouteSite(routes, routeIndex, siteObj, pool) {
+    var next = (routes || []).map(function (r) {
+      var kws = routeSites(r);
+      return Object.assign({}, r, { sites: kws, words: kws.join("、") });
+    });
+    var r = next[routeIndex];
+    if (!r || !siteObj) return next;
+    var plat = r.platform || "annto";
+    var own = siteOwners(next, plat, pool);
+    var cur = own.owners[siteObj.key];
+    // 唯一归属：已被其他群选走的站点不能重选
+    if (cur >= 0 && cur !== routeIndex) return next;
+    var kws = routeSites(r), out = [];
+    function add(k) { if (k && out.indexOf(k) < 0) out.push(k); }
+    if (cur === routeIndex) {
+      kws.forEach(function (k) {
+        if (!kwMatchesSite(k, siteObj)) { add(k); return; }
+        // 取消宽关键词（如「芜湖」或「*」）下的单个站点时，把同组其余受管站点自动展开保留
+        (pool || []).forEach(function (s) {
+          if (s.key !== siteObj.key && own.owners[s.key] === routeIndex && kwMatchesSite(k, s)) add(s.key);
+        });
+      });
+    } else {
+      kws.forEach(add);
+      add(siteObj.key);
+    }
+    r.sites = out;
+    r.words = out.join("、");
+    return next;
+  }
+
+  function simulateRoutes(routes, units, drafts) {
+    var groups = (routes || []).map(function (r, i) {
+      return {
+        index: i,
+        groupName: String(r.groupName || "").trim() || ("未命名群 " + (i + 1)),
+        platform: String(r.platform || "").trim(),
+        bound: !!String(r.chatId || "").trim(),
+        isDefault: !!r.isDefault,
+        items: [],
+        readyCount: 0,
+        heldCount: 0,
+        sentCount: 0
+      };
+    });
+    var unmatched = [];
+    (units || []).forEach(function (u) {
+      var hit = matchRoute(routes, u.platform, u.site);
+      var text = (drafts && drafts[u.id] && drafts[u.id].text) || u.message || "";
+      var bucket = (u.code === "ready" || u.code === "repost") ? "ready" : (u.code === "sent" ? "sent" : "held");
+      var entry = { unit: u, via: hit ? hit.via : "none", text: text, bucket: bucket };
+      if (hit && groups[hit.index]) {
+        var g = groups[hit.index];
+        g.items.push(entry);
+        if (bucket === "ready") g.readyCount++;
+        else if (bucket === "sent") g.sentCount++;
+        else g.heldCount++;
+      } else {
+        unmatched.push(entry);
+      }
+    });
+    return { groups: groups, unmatched: unmatched };
+  }
+
   return { words: words, filter: filter, facets: facets, toggle: toggle, ready: ready, bag: bag, exportKeys: exportKeys,
-    rowClick: rowClick, autoOpen: autoOpen, step: step, unfolded: unfolded, reconcileDrafts: reconcileDrafts, sum: sum };
+    rowClick: rowClick, autoOpen: autoOpen, step: step, unfolded: unfolded, reconcileDrafts: reconcileDrafts, sum: sum,
+    sitePool: sitePool, matchRoute: matchRoute, siteOwners: siteOwners, toggleRouteSite: toggleRouteSite, simulateRoutes: simulateRoutes };
 });

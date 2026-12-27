@@ -28,6 +28,17 @@ window.AnntoPage = function (C, B) {
   }
   function names(keys) { return accounts().filter(function (a) { return keys.indexOf(a.key) >= 0; }).map(function (a) { return a.name; }); }
 
+  function groupOptions() {
+    var rs = (S.config && S.config.wecom && S.config.wecom.routes) || [];
+    return rs.filter(function (r) { var p = String(r.platform || "").trim(); return !p || p === "*" || p === "annto"; })
+      .map(function (r) { return String(r.groupName || "").trim(); }).filter(Boolean);
+  }
+  function filterGroups(tab) {
+    var g = { key: "group", label: "目标群", options: groupOptions(), values: function (u) { return [(u.group && u.group.name) || "未分配群"]; } };
+    var base = GROUPS[tab] || [];
+    return [base[0], g].concat(base.slice(1));
+  }
+
   var NOTES = { key: "note", label: "需要留意", options: ["含已发的单", "简称未命中", "装货与在途车牌不同", "消息已手改"], values: function (u) {
     return [u.hasSent && "含已发的单", u.fallbackName && "简称未命中",
       u.page === "normal" && u.transitPlate && u.plate !== u.transitPlate && "装货与在途车牌不同", S.drafts[u.id] && "消息已手改"].filter(Boolean);
@@ -81,7 +92,7 @@ window.AnntoPage = function (C, B) {
         return ui.row(u, ui.pick(u) + ui.verdict(u)
           + (u.time ? ui.cell(esc(C.md(u.time)), esc(C.hm(u.time))) : ui.cell("未发车", "建单 " + esc(C.md(u.createdAt))))
           + ui.cell('<span class="pl">' + esc(u.plate || "没有车牌") + "</span>", esc(u.driver) + (transit ? '<div class="nw">' + transit + "</div>" : ""))
-          + ui.cell(el(short(u.site) + " → " + (u.destination || "-")), el(u.address)) + amounts(u)
+          + ui.cell(el(short(u.site) + " → " + (u.destination || "-")), el(((u.group && u.group.name) ? "发往 " + u.group.name + " · " : "") + (u.address || ""))) + amounts(u)
           + "<td>" + ui.orders(u.orderNos) + "</td>", u.kind === "pending" ? "dim" : "");
       }).join(""));
   }
@@ -102,7 +113,7 @@ window.AnntoPage = function (C, B) {
           + ui.cell('<span class="pl">' + esc(u.plate || "未定") + "</span>", esc(u.plateSource || "发车后确定"))
           + ui.cell("<b>" + (u.code === "unverified" ? "?" : u.readyCount) + " / " + u.totalCount + "</b>",
             n ? '<button class="lk nw" data-a="foldOne" data-v="' + esc(u.id) + '" aria-expanded="' + open + '">' + (open ? "收起 CP ▴" : n + " 张 CP ▾") + "</button>" : "")
-          + ui.cell(el(u.destination || "-"), el(u.address)) + (u.keys.length ? amounts(u) : '<td class="n">-</td><td class="n">-</td><td class="n">-</td>'),
+          + ui.cell(el(u.destination || "-"), el(((u.group && u.group.name) ? "发往 " + u.group.name + " · " : "") + (u.address || ""))) + (u.keys.length ? amounts(u) : '<td class="n">-</td><td class="n">-</td><td class="n">-</td>'),
           "truck" + (u.hasSent ? " old" : ""));
         return main + (open ? u.lines.map(function (d) {
           var out = d.counted ? "" : ' class="n out" title="还没装车，没有计入这一车的合计"', cls = d.counted ? ' class="n"' : out;
@@ -160,7 +171,7 @@ window.AnntoPage = function (C, B) {
     sources: sources,
     fetchLabel: function (keys) { var n = names(keys); return "获取安得（" + (n.length === 1 ? "仅" + n[0] : n.join("+") || "未选账号") + "）"; },
     fetchNote: function (keys) { return keys.indexOf("main") >= 0 || !keys.length ? "一次拉取，同时更新普通中心与芜湖清水" : "只更新无锡报价线路，芜湖清水不变"; },
-    groups: function (tab) { return GROUPS[tab]; },
+    groups: function (tab) { return filterGroups(tab); },
     rules: rules,
     tools: function (s) {
       return s.tab === "qingshui" ? '<button class="sb" data-a="foldAll" data-v="open">全部展开 CP</button><button class="sb" data-a="foldAll" data-v="close">全部收起 CP</button><span class="s">数据来自青佳</span>' : "";

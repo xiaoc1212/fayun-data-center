@@ -586,6 +586,19 @@ class WorkbenchSafetyTests(unittest.TestCase):
         self.assertEqual(m_q.call_count, 1)
         self.assertTrue(any("芜湖基地" in e and "0000" in e for e in errors))
 
+    def test_route_match_empty_default_does_not_hijack_explicit_routes(self):
+        """回归测试：空关键词的兜底群放在前面时，不得抢走后面明确指定中心的群；拆分芜湖基干/芜湖清水须精确命中。"""
+        cfg_routes = [
+            {"groupName": "兜底群", "platform": "annto", "sites": [], "chatId": "c-def", "isDefault": True},
+            {"groupName": "芜湖基干群", "platform": "annto", "sites": ["芜湖基干"], "chatId": "c-wh", "isDefault": False},
+            {"groupName": "清水专群", "platform": "annto", "sites": ["芜湖清水"], "chatId": "c-qs", "isDefault": False},
+            {"groupName": "空非兜底", "platform": "annto", "sites": [], "chatId": "c-none", "isDefault": False},
+        ]
+        with mock.patch.object(server, "get_routes", return_value=cfg_routes):
+            self.assertEqual(server.route_match("annto", "芜湖基干中心")["groupName"], "芜湖基干群")
+            self.assertEqual(server.route_match("annto", "芜湖清水基干中心")["groupName"], "清水专群")
+            self.assertEqual(server.route_match("annto", "临沂配送中心")["groupName"], "兜底群")
+
 
 if __name__ == "__main__":
     unittest.main()

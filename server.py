@@ -3684,7 +3684,7 @@ def route_match(platform, site=""):
         if rp not in ("", "*") and rp != platform:
             continue
         kws = [clean(k) for k in (r.get("sites") or []) if clean(k)]
-        if not kws or "*" in kws or any(k and k in site for k in kws):
+        if kws and ("*" in kws or any(k and k in site for k in kws)):
             return r
         if r.get("isDefault") and fallback is None:
             fallback = r

@@ -206,12 +206,18 @@ class AnntoClient:
                 self._cookies = raw
                 self._meta = {}
 
-    def save(self, cookies, source="manual"):
+    def save(self, cookies, source="manual", display_name=None):
         with self._lock:
+            old_acct = _extract_annto_login_user(self._cookies)
+            new_acct = _extract_annto_login_user(cookies)
+            dn = extract_annto_display_name(display_name)
+            if not dn and old_acct and new_acct and old_acct.lower() == new_acct.lower():
+                dn = extract_annto_display_name(self._meta.get("displayName"))
             self._cookies = cookies or []
             self._meta = {
                 "savedAt": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "source": source,
+                "displayName": dn,
             }
             data = dict(self._meta)
             data["cookies"] = self._cookies
@@ -266,12 +272,16 @@ class AnntoClient:
             })
         # 到期时间以登录 Cookie 为准；没有它的到期时间时才看其他 Cookie
         earliest = min(expiries)[1] if expiries else 0
+        login_acct = _extract_annto_login_user(cookies)
+        display_name = extract_annto_display_name(meta.get("displayName"))
         return {
             "savedAt": meta.get("savedAt", ""),
             "source": meta.get("source", ""),
             "count": len(cookies),
             "hasHeader": bool(self.cookie_header()),
-            "loginUser": _extract_annto_login_user(cookies),
+            "loginUser": format_annto_login_user(display_name, login_acct),
+            "loginAccount": login_acct,
+            "displayName": display_name,
             "earliestExpiresAt": (time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(earliest)) if earliest else ""),
             "earliestExpiresInSec": (int(earliest - now) if earliest else -1),
             "cookies": items,
@@ -684,6 +694,107 @@ def _pick_free_port(preferred):
         return p
 
 
+_UI_NAME_STOPWORDS = {
+    "首页", "退出", "注销", "退出登录", "工作台", "消息", "通知", "设置", "帮助", "菜单",
+    "全部", "中心", "安得", "管理", "系统", "平台", "切换", "登录", "运输", "运单",
+    "发车", "看板", "个人中心", "简体", "中文", "英文", "服务", "订单", "查询", "导出",
+}
+
+READ_ANNTO_USER_JS = r"""(function () {
+  try {
+    var stop = /^(首页|退出|注销|退出登录|工作台|消息|通知|设置|帮助|菜单|全部|中心|安得|管理|系统|平台|切换|登录|运输|运单|发车|看板|个人中心|简体|中文|英文|服务|订单|查询|导出)$/;
+    var ok = function (s) {
+      s = String(s || '').replace(/\s+/g, ' ').trim();
+      return /^[\u4e00-\u9fa5]{2,5}$/.test(s) && !stop.test(s) ? s : '';
+    };
+    var keys = ['realName', 'nickName', 'userRealName', 'employeeName', 'staffName', 'trueName', 'chineseName', 'userName', 'name'];
+    var scanObj = function (o, depth) {
+      if (!o || typeof o !== 'object' || depth > 4) return '';
+      for (var i = 0; i < keys.length; i++) {
+        var hit = ok(o[keys[i]]);
+        if (hit) return hit;
+      }
+      var ks = Object.keys(o);
+      for (var j = 0; j < ks.length; j++) {
+        var lk = ks[j].toLowerCase();
+        if (/(pass|pwd|token|secret|auth|cookie)/.test(lk)) continue;
+        if (o[ks[j]] && typeof o[ks[j]] === 'object') {
+          var sub = scanObj(o[ks[j]], depth + 1);
+          if (sub) return sub;
+        }
+      }
+      return '';
+    };
+    var stores = [window.localStorage, window.sessionStorage];
+    for (var si = 0; si < stores.length; si++) {
+      var st = stores[si];
+      if (!st) continue;
+      for (var k = 0; k < st.length && k < 60; k++) {
+        var key = st.key(k) || '';
+        if (!/(user|login|account|profile|info)/i.test(key) || /(token|secret|auth|pwd)/i.test(key)) continue;
+        var val = st.getItem(key) || '';
+        if (val.length > 50000) continue;
+        var direct = ok(val);
+        if (direct) return JSON.stringify({ name: direct });
+        if (val.charAt(0) === '{') {
+          try {
+            var found = scanObj(JSON.parse(val), 0);
+            if (found) return JSON.stringify({ name: found });
+          } catch (e) {}
+        }
+      }
+    }
+    var sels = [
+      'header [class*="user"]', '.el-header [class*="user"]', '.ant-layout-header [class*="user"]',
+      '.header-right span', '.user-name', '.username', '.el-dropdown-link', '.ant-dropdown-trigger',
+      'header span', '.el-header span', '.ant-layout-header span'
+    ];
+    for (var a = 0; a < sels.length; a++) {
+      var nodes = document.querySelectorAll(sels[a]);
+      for (var b = 0; b < nodes.length && b < 40; b++) {
+        var n = nodes[b];
+        if (!n || (n.children && n.children.length > 2)) continue;
+        var hit = ok(n.textContent);
+        if (hit) return JSON.stringify({ name: hit });
+      }
+    }
+    return '{}';
+  } catch (e) { return '{}'; }
+})()"""
+
+
+def extract_annto_display_name(raw):
+    """提取安得页面右上角展示的中文姓名（如「张佐明」），过滤网址、令牌与常见界面词。"""
+    if raw is None:
+        return ""
+    if isinstance(raw, dict):
+        for k in ("name", "realName", "nickName", "displayName", "userRealName", "employeeName", "userName"):
+            v = extract_annto_display_name(raw.get(k))
+            if v:
+                return v
+        return ""
+    s = str(raw).strip()
+    if not s or len(s) > 400 or "://" in s:
+        return ""
+    if s.startswith("{") and s.endswith("}"):
+        try:
+            return extract_annto_display_name(json.loads(s))
+        except Exception:
+            return ""
+    s = " ".join(s.split())
+    if 2 <= len(s) <= 5 and all("\u4e00" <= ch <= "\u9fff" for ch in s) and s not in _UI_NAME_STOPWORDS:
+        return s
+    return ""
+
+
+def format_annto_login_user(display_name, account_code):
+    dn = extract_annto_display_name(display_name)
+    ac = str(account_code or "").strip()
+    if dn and ac and dn.lower() != ac.lower():
+        return "%s（%s）" % (dn, ac)
+    return dn or ac
+
+
 def _extract_annto_login_user(cookies):
     """从安得域 Cookie 中提取真实登录用户名（apmUser，如 hc000870），不含敏感令牌值。"""
     for c in cookies or []:
@@ -841,8 +952,15 @@ def read_cookies_via_cdp(port=9333, reload_page=True, timeout=25):
                     "message": "未读取到安得域 Cookie"}
         problem = auth_problem(cookies)
         if problem:                                # 页面还没跳到登录页、或还没登录完：不能当成已登录
-            return {"ok": False, "needLogin": False, "noAuth": True, "cookies": [], "pageUrl": url, "message": problem}
-        return {"ok": True, "needLogin": False, "cookies": cookies, "pageUrl": url, "message": ""}
+            return {"ok": False, "needLogin": False, "noAuth": True, "cookies": [], "pageUrl": url, "displayName": "", "message": problem}
+        display_name = ""
+        try:
+            r_name = cmd(4, "Runtime.evaluate", {"expression": READ_ANNTO_USER_JS, "returnByValue": True})
+            raw_name = (r_name.get("result") or {}).get("result", {}).get("value")
+            display_name = extract_annto_display_name(raw_name)
+        except Exception:
+            pass
+        return {"ok": True, "needLogin": False, "cookies": cookies, "pageUrl": url, "displayName": display_name, "message": ""}
     except Exception as exc:
         return {"ok": False, "needLogin": False, "cookies": [], "pageUrl": "", "message": "读取独立浏览器 Cookie 失败：%s" % exc}
     finally:
@@ -869,7 +987,7 @@ def refresh_cookies_via_cdp(client, port=9333, profile_dir="", auto_launch=True,
     if not res.get("ok"):
         return {"ok": False, "needLogin": False, "message": res.get("message") or "读取独立浏览器 Cookie 失败", "count": 0}
     cookies = res.get("cookies") or []
-    client.save(cookies, source="chrome-cdp")
+    client.save(cookies, source="chrome-cdp", display_name=res.get("displayName"))
     return {"ok": True, "needLogin": False, "message": "登录凭据已更新（%d 条）" % len(cookies), "count": len(cookies)}
 
 
@@ -1099,6 +1217,8 @@ class AnntoAccountPool:
                 "hasBrowserProfile": bool(acc.get("browserProfile")),
                 "savedAt": cs.get("savedAt") or "", "source": cs.get("source") or "",
                 "loginUser": cs.get("loginUser") or "",
+                "loginAccount": cs.get("loginAccount") or "",
+                "displayName": cs.get("displayName") or "",
                 "earliestExpiresAt": cs.get("earliestExpiresAt") or "",
                 "earliestExpiresInSec": cs.get("earliestExpiresInSec", -1),
                 "ok": st.get("ok"), "message": st.get("message") or "", "checkedAt": st.get("checkedAt") or "",
@@ -1156,33 +1276,37 @@ class AnntoAccountPool:
                     res = read_cookies_via_cdp(port=port, reload_page=False, timeout=12)
                     if res.get("ok") and res.get("cookies"):
                         new_user = _extract_annto_login_user(res["cookies"])
+                        new_display = extract_annto_display_name(res.get("displayName"))
                         dup_acc = None
                         if new_user:
                             for other in self.enabled_accounts():
                                 if other["id"] == aid:
                                     continue
-                                other_u = other["client"].cookie_summary().get("loginUser") or ""
+                                ocs = other["client"].cookie_summary()
+                                other_u = ocs.get("loginAccount") or ocs.get("loginUser") or ""
                                 if other_u and other_u.lower() == new_user.lower():
                                     dup_acc = other
                                     break
                         if dup_acc is not None:
+                            who_dup = format_annto_login_user(new_display, new_user) or new_user
                             with self._lock:
                                 self._login[aid] = {
                                     "state": "failed",
                                     "message": "检测到登录的是【%s】，该用户名已在「%s」登录，请在窗口内退出并改登其他账号" % (
-                                        new_user, dup_acc["name"]),
+                                        who_dup, dup_acc["name"]),
                                 }
                             log("annto login %s rejected duplicate user %s (already in %s)" % (aid, new_user, dup_acc["id"]))
                             return
-                        cli.save(res["cookies"], source="edge-cdp")
+                        cli.save(res["cookies"], source="edge-cdp", display_name=new_display)
                         ok, msg = cli.probe()
                         if ok:
+                            who_ok = format_annto_login_user(new_display, new_user) or acc["name"]
                             with self._lock:
                                 self._status[aid] = {"ok": True, "message": "凭据有效",
                                                      "checkedAt": time.strftime("%Y-%m-%d %H:%M:%S")}
-                                self._login[aid] = {"state": "ok", "message": "登录成功（%s）" % (new_user or acc["name"])}
+                                self._login[aid] = {"state": "ok", "message": "登录成功（%s）" % who_ok}
                             _close_cdp_browser(port)
-                            log("annto login %s: ok (%s)" % (aid, new_user or "-"))
+                            log("annto login %s: ok (%s)" % (aid, who_ok))
                             return
                     time.sleep(2.0)
                 with self._lock:

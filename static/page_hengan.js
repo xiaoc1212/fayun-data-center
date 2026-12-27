@@ -21,6 +21,11 @@ window.HenganPage = function (C, B) {
       return { key: b[0], name: b[1], warn: old, when: C.mdhm(hit.updatedAt) + " · " + us.length + " 趟" + (old ? "，已过 " + gate() + " 请重取" : "") };
     });
   }
+  function groupOptions() {
+    var rs = (S.config && S.config.wecom && S.config.wecom.routes) || [];
+    return rs.filter(function (r) { var p = String(r.platform || "").trim(); return !p || p === "*" || p === "hengan"; })
+      .map(function (r) { return String(r.groupName || "").trim(); }).filter(Boolean);
+  }
   var GROUPS = [
     { key: "code", label: "能不能发", options: ["可发", "等 14:00", "等发车", "等 22:00", "当日不发", "结果不明", "已发送"], values: function (u) { return [u.label]; } },
     { key: "logi", label: "物流状态", options: LOGI, values: function (u) { return u.statuses; } },
@@ -53,7 +58,7 @@ window.HenganPage = function (C, B) {
       rows.map(function (u) {
         var note = differs(u.openVolume, u.volume) ? "开单 " + num(u.openVolume, 4) : u.amount === "开单量" ? "开单量" : "";
         return ui.row(u, ui.pick(u) + ui.verdict(u) + (u.time ? ui.cell(esc(C.md(u.time)), esc(C.hm(u.time))) : ui.cell("未发车", "计划 " + esc(C.md(u.planned))))
-          + ui.cell('<span class="pl">' + esc(u.plate) + "</span>", esc(u.driver || "司机待定")) + ui.cell(el(short(u.site) + " → " + (u.destination || "-")), el(u.warehouses.join("、") || u.address))
+          + ui.cell('<span class="pl">' + esc(u.plate) + "</span>", esc(u.driver || "司机待定")) + ui.cell(el(short(u.site) + " → " + (u.destination || "-")), el(((u.group && u.group.name) ? "发往 " + u.group.name + " · " : "") + (u.warehouses.join("、") || u.address || "")))
           + '<td class="n">' + num(u.qty, 0) + (differs(u.openQty, u.qty) ? '<div class="s">开单 ' + num(u.openQty, 0) + "</div>" : "") + '</td><td class="n">' + num(u.volume, 4)
           + (note ? '<div class="s">' + note + "</div>" : "") + '</td><td class="n">' + num(u.gross, 3) + "</td><td>" + ui.orders(u.orderNos) + "</td>", u.partial ? "part" : "");
       }).join(""));
@@ -99,7 +104,8 @@ window.HenganPage = function (C, B) {
     fetchNote: function (keys) { return keys.length && keys.length < BASES.length ? "没勾的基地保留上次结果" : "每个基地各取各的，互不影响"; },
     groups: function () {
       GROUPS[0].options[1] = "等 " + gate(); GROUPS[0].options[3] = "等 " + cutoff();
-      return GROUPS;
+      var g = { key: "group", label: "目标群", options: groupOptions(), values: function (u) { return [(u.group && u.group.name) || "未分配群"]; } };
+      return [GROUPS[0], g].concat(GROUPS.slice(1));
     },
     rules: rules,
     table: function (tab, view, rows) { return view === "comp" ? compTable(rows) : view === "cust" ? custTable(rows) : carTable(rows); },
