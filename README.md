@@ -72,7 +72,7 @@
 | **Web 与契约层** | `server.py`、`workbench_api.py`、`docs/API_CONTRACT.md` | HTTP 主服务与 `/api/v2/*` 聚合接口（替换前端 UI 样式直接对照 `docs/API_CONTRACT.md` 接入） |
 | **前端与运维层** | `index.html`、`static/`（`view_model.js` 计算、`board.js` 骨架、`page_*.js` 各页、`workbench.js` 其余）、`legacy.html`、`runtime_env.py`、`guardian*.py`、`*.bat` | 操作台页面、旧版对照页、开机自启与一键环境安装脚本 |
 
-改造说明见 `docs/交接报告_claude.md`。
+项目全局总结、演进心路与交接指南见 `docs/交接报告.md`；本轮界面与规则重构明细见 `docs/交接报告_claude.md`。
 
 ## 不入库的内容
 
