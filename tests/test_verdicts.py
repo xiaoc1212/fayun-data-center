@@ -138,6 +138,11 @@ class Hengan(unittest.TestCase):
         self.assertEqual((u["volume"], u["openVolume"]), (18, 20))
         self.assertEqual(self.unit(DAY + " 14:05:00", self.order(dep=DAY + " 09:00:00"))["amount"], "开单量")
 
+    def test_customers_can_be_found_by_original_or_grouped_name(self):
+        raw = cases.hg_order("P1", "鲁U00001", "甲", [("湖里电商成品仓（合肥）", "某路", 100, 10000, 1000)], 100, 10000, 1000, dep=DAY + " 09:00:00")
+        names = self.unit(DAY + " 14:05:00", raw)["customers"]
+        self.assertIn(H.customer_group("湖里电商成品仓（合肥）"), names)
+
 
 if __name__ == "__main__":
     unittest.main()

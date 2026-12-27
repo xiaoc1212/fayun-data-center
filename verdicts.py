@@ -306,7 +306,9 @@ def hengan_unit(S, r, item, corrupt, now=None):
         "phone": clean(r.get("电话")), "plate": clean(r.get("车牌号")), "transitPlate": "",
         "time": dep_last, "planned": clean(r.get("_pickupDate")) or anchor, "anchor": anchor,
         "destination": "、".join("%s %g" % (c.get("name"), c.get("vol") or 0) for c in customers), "address": clean(r.get("收货地址")),
-        "customers": [c.get("name") for c in customers], "warehouses": list(r.get("_whNames") or []),
+        # 原名和归并后的客户简称都能搜到（客户汇总按简称列）
+        "customers": list(dict.fromkeys([c.get("name") for c in customers] + [H.customer_group(c.get("name")) for c in customers])),
+        "warehouses": list(r.get("_whNames") or []),
         "qty": r.get("台数") or 0, "volume": r.get("体积") or 0, "gross": r.get("毛重") or 0,
         "openQty": r.get("开单台数"), "openVolume": r.get("开单体积"),
         "amount": "全部实装" if orders and len(real) == len(orders) else "部分实装" if real else "开单量",

@@ -1,4 +1,4 @@
-/* 恒安页：表格、筛选和详情。时间带与晚车提醒在下一步加上。 */
+/* 恒安页：规则区是一条时间带，标出现在处在哪一段、每段有几趟。 */
 window.HenganPage = function (C, B) {
   "use strict";
   var S = C.S, esc = C.esc, num = C.num, ui = B.ui;
@@ -9,13 +9,16 @@ window.HenganPage = function (C, B) {
   function param(id, key, fallback) { var r = B.policy(id); return (r && r.params[key]) || fallback; }
   function gate() { return param("hg-gate", "gate", "14:00"); }
   function cutoff() { return param("hg-late", "cutoff", "22:00"); }
+  function lastPush() { var t = S.hengan && S.hengan.config && S.hengan.config.dailyPush.times; return t && t.length ? t[t.length - 1] : cutoff(); }
   function sources() {
-    var st = S.hengan || {};
+    var st = S.hengan || {}, clock = C.clock().slice(0, 16), today = clock.slice(0, 10);
     return BASES.map(function (b) {
       var hit = (st.scopeResults || []).find(function (x) { return x.key === b[0]; }), us = B.units("hengan").filter(function (u) { return u.base === b[0]; });
       if (st.empty || !hit) return { key: b[0], name: b[1], when: "还没取过" };
       if (!hit.ok) return { key: b[0], name: b[1], when: "上次没取成功", warn: true };
-      return { key: b[0], name: b[1], when: C.mdhm(hit.updatedAt) + " · " + us.length + " 趟" };
+      // 门槛按获取那一刻判定；过点以后要重新获取，不能在页面上直接放行
+      var old = us.some(function (u) { return u.refetch; }) || (hit.updatedAt.slice(0, 10) === today && hit.updatedAt.slice(0, 16) < today + " " + gate() && clock >= today + " " + gate());
+      return { key: b[0], name: b[1], warn: old, when: C.mdhm(hit.updatedAt) + " · " + us.length + " 趟" + (old ? "，已过 " + gate() + " 请重取" : "") };
     });
   }
   var GROUPS = [
@@ -29,8 +32,18 @@ window.HenganPage = function (C, B) {
   ];
 
   function rules() {
+    var units = B.units("hengan"), g = gate(), c = cutoff(), last = lastPush(), clock = C.clock().slice(11, 16), day = C.clock().slice(0, 10);
+    var see = function (group, values, test, text) { var n = units.filter(test).length; return n ? ui.countLink("hengan", group, values, text + " " + n + " 趟") : ""; };
+    var is = function (code) { return function (u) { return u.code === code; }; };
+    var seg = function (on, title, body) { return "<div" + (on ? ' class="now" aria-current="time"' : "") + "><b>" + title + (on ? "<small>现在 " + clock + "</small>" : "") + "</b><span>" + body + "</span></div>"; };
+    var late = units.filter(function (u) { return u.manual; }), r = S.range.hengan, live = !r || (r.from <= day && r.to >= day);
+    var html = '<div class="tl">' + seg(live && clock < g, g + " 前", "全部等待，等当天加单完成。" + see("code", ["等 " + g], is("before14"), "等待"))
+      + seg(live && clock >= g && clock < c, g + " – " + c, "有实际发车时间才能发。" + see("code", ["可发"], is("ready"), "可发") + see("code", ["等发车", "等 " + c], function (u) { return u.code === "departure" || u.code === "wait22"; }, "等发车"))
+      + seg(false, c + " 补查", "已发车的补发；仍无司机且未发车，当日不发。" + see("code", ["当日不发"], is("expired"), "不发"))
+      + seg(live && clock >= c, last + " 后才发车", (late.length ? '<b class="bad-t">自动推送不会再发，要人工发。</b>' : "自动推送不会再发，要人工发。") + see("note", ["要人工发"], function (u) { return u.manual; }, "人工处理")) + "</div>";
     var cards = ((S.policy && S.policy.rules) || []).filter(function (x) { return x.page === "hengan" && x.card; });
-    return { title: "本页规则", names: cards.map(function (x) { return x.title; }), html: cards.map(function (x) { return ui.ruleCard(x, 0, ""); }).join("") };
+    return { title: "发送时间", names: [g + " 前等待", "有发车时间才发", c + " 补查", last + " 后人工发"].concat(cards.map(function (x) { return x.title; })),
+      html: html + cards.map(function (x) { return ui.ruleCard(x, 0, ""); }).join("") };
   }
 
   function el(text) { return '<span class="el" title="' + esc(text) + '">' + esc(text) + "</span>"; }

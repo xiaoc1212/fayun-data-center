@@ -318,6 +318,8 @@
       S.accounts = S.ov.accounts = d.accounts;
       S.ov.platformMeta.annto.hasBackgroundUpdate = d.platformMeta.annto.hasBackgroundUpdate;
       if (changed) S.pending = true;
+      // 时间门槛会随时钟变化（过 14:00、过 22:00），数据没变也要更新判定；正在打字时不重画
+      else if (S.view === "hengan" && !/^(TEXTAREA|INPUT)$/.test(document.activeElement.tagName)) { S.ov.units = d.units; S.ov.now = d.now; render(); return; }
       drawChrome();
     });
   }, 60000);
@@ -958,7 +960,9 @@
       + (/^(today|yesterday)$/.test(fv("dpRange", d.range)) ? '<div class="alert">只查一天会漏车：芜湖清水一车货可能装 2～3 天，会被拆散；跨零点确认的车也会漏。建议改成近 3 天，发过的不会重发。</div>' : "")
       + ((d.statusCodes || []).length || d.includePending === false ? '<div class="alert">现在的设置只取部分单据，整车可能缺单。保存后会改为取全部单据，再由规则判断能不能发。</div>' : "")
       + check("dpEmpty", d.notifyWhenEmpty !== false, "没有新车时也回一条") + '<div><button class="b1" data-a="savePush">保存安得设置</button></div></section>'
-      + (hc ? '<section class="card pad col"><h2>恒安</h2>' + sw("hpOn", !!hc.dailyPush.enabled) + '<div class="grid">' + field("f-hpTimes", "每天几点查（固定两次）", input("hpTimes", (hc.dailyPush.times || []).join("、"), 'placeholder="14:00、22:00"')) + "</div>"
+      + (hc ? '<section class="card pad col"><h2>恒安</h2>' + sw("hpOn", !!hc.dailyPush.enabled) + '<div class="grid">' + field("f-hpT1", "第一次", input("hpT1", hc.dailyPush.times[0] || "14:00", 'type="time" max="' + hc.dailyPush.latest + '"')) + field("f-hpT2", "第二次", input("hpT2", hc.dailyPush.times[1] || "22:00", 'type="time" max="' + hc.dailyPush.latest + '"')) + "</div>"
+        + '<p class="s">固定一天两次，次日不自动补发。最晚填 ' + esc(hc.dailyPush.latest) + "：程序会随机延后最多 5 分钟，再晚可能跨过零点漏发。第二次之后才发车的，在恒安页提示人工发。</p>"
+        + (hc.dailyPush.timesWarning ? '<div class="alert">现在保存的时间是 ' + esc(hc.dailyPush.times.join("、")) + "。" + esc(hc.dailyPush.timesWarning) + "</div>" : "")
         + check("hpEmpty", !!hc.dailyPush.notifyWhenEmpty, "没有新车时也回一条") + '<div><button class="b1" data-a="savePushHg">保存恒安设置</button></div></section>' : '<section class="card pad"><h2>恒安</h2><p class="s">查过一次恒安后，这里可以设置每天几点推送。</p></section>')
       + '<section class="card pad col" style="gap:6px"><b>没有新车时，每个群只按自己平台的结果回一条</b><span>都查到了、确实没有新车：发“无新发货信息”。</span><span>有账号失效或查询失败：发“本轮数据不完整”，并写明是哪个账号。</span><span class="s">康佳 / 新飞只展示，没有定时推送。</span></section>';
   }
@@ -1298,10 +1302,9 @@
         ["dpOn", "dpMode", "dpEvery", "dpTime", "dpRange", "dpEmpty"]);
     },
     savePushHg: function () {
-      var d = S.hengan.config.dailyPush, t = words(fv("hpTimes", (d.times || []).join("、")));
-      if (!t.length || t.length > 4 || t.some(function (x) { return !/^([01]?\d|2[0-3]):[0-5]\d$/.test(x); })) { say("时间要写成 14:00 这样，1 到 4 个，用顿号隔开。", true); return; }
+      var d = S.hengan.config.dailyPush, t = [fv("hpT1", d.times[0] || "14:00"), fv("hpT2", d.times[1] || "22:00")];
       api("/api/hengan/config", { dailyPush: { enabled: !!fv("hpOn", !!d.enabled), times: t, notifyWhenEmpty: !!fv("hpEmpty", !!d.notifyWhenEmpty) } }).then(function (r) {
-        if (done(r, "已保存。")) ["hpOn", "hpTimes", "hpEmpty"].forEach(function (k) { delete S.form[k]; });
+        if (done(r, "已保存。")) ["hpOn", "hpT1", "hpT2", "hpEmpty"].forEach(function (k) { delete S.form[k]; });
         refresh();
       });
     },
