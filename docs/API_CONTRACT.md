@@ -15,10 +15,12 @@
 
 | 方法与路径 | 用途 | 核心入参 / 出参说明 |
 | :--- | :--- | :--- |
-| `GET /api/v2/overview` | 车辆及群发记录总览、需核对、账本状态、7 账号健康汇总、后台更新提醒 | 返回 `{ok, testMode, version, ledger, accounts[7], accountSummary, wecom, counts{ready,review,waiting,sent}, items[], platformMeta, uncertainAttempts[]}`。每条 `item` 自带 `bucket`、`statusTag`、`canSend`、`defaultChecked`、`isResend`、`isHeld`、`isRepost`、`isUncertain`、`targetGroup`、`messageText`、`explain[{title,detail}]` |
-| `GET /api/v2/annto-state` | 读取安得手动查询快照 | 优先使用手动查询，缺失时回退到最近结果，排除仅供自动归档的车辆 |
-| `POST /api/v2/export-selected` | 仅导出选定整车 | 传 `{platform, keys, revision}`，返回 `{ok, path, fileName, count}`。前端在未勾选时传全部本地筛选结果的键。拒绝空集合、版本失效、找不到的车次及查询失败的旧数据。 |
-| `POST /api/v2/send-preview` | **发送前核对（必经步骤）** | 入参：`{revision, items: [{platform:"annto"\|"hengan", key}], customMessages: {"annto::<key>": "手改文案"}}`。工作台单平台核对，拒绝失效快照和缺失车辆，康佳／新飞不支持发送；按目标企微群分组返回 `{groups[{groupName, chatId, routeWarn, cards[]}], summary{totalMessages, groupCount, resendCount, heldCount, uncertainCount, skippedKonka}}` | 安得卡片的 `heldKeys` 列出合并后仍被扣留的车次键。
+| `GET /api/v2/overview` | 车辆及群发记录总览、需核对、账本状态、7 账号健康汇总、后台更新提醒 | 返回 `{ok, testMode, version, ledger, accounts[7], accountSummary, wecom, counts{ready,review,waiting,sent}, items[], platformMeta, uncertainAttempts[], units{annto[],hengan[]}, now}`。安得、恒安页面用 `units`，字段见第三节。每条 `item` 自带 `bucket`、`statusTag`、`canSend`、`defaultChecked`、`isResend`、`isHeld`、`isRepost`、`isUncertain`、`targetGroup`、`messageText`、`explain[{title,detail}]` |
+| `GET /api/v2/annto-state` | 读取安得手动查询快照 | 优先使用手动查询，缺失时回退到最近结果，排除仅供自动归档的车辆。另返回 `supportsWorkspace`、`narrow`（按条件取的旧数据，不能预览）、`excelOnlyCount`、`pendingRows`（未发车单） |
+| `GET /api/v2/policy` | 业务规则清单（只读） | 返回 `{ok, rules[{id,page,title,short,scope,why,tests[],params,card}], anntoAccounts[], driverSites[], excelOnlySites[]}`，参数取自程序常量和配置 |
+| `POST /api/v2/driver-plate` | 校准清水司机的固定车牌，立即生效 | 传 `{site, driver, plate}`，写入 `driver_plate_fix.json`。中心、司机不在当前数据里或车牌格式不对时拒绝 |
+| `POST /api/v2/export-selected` | 仅导出选定整车 | 传 `{platform, keys, revision}`，或安得 `{platform:"annto", scope:"excelOnly", revision}` 单独导出只进 Excel 的中心。可包含未发车单的键。返回 `{ok, path, fileName, count}`。前端在未勾选时传全部本地筛选结果的键。拒绝空集合、版本失效、找不到的车次及查询失败的旧数据。 |
+| `POST /api/v2/send-preview` | **发送前核对（必经步骤）** | 入参：`{revision, items: [{platform:"annto"\|"hengan", key}], customMessages: {"annto::<key>": "手改文案"}}`。工作台单平台核对，拒绝失效快照和缺失车辆，康佳／新飞不支持发送；按目标企微群分组返回 `{groups[{groupName, chatId, routeWarn, cards[]}], summary{totalMessages, groupCount, resendCount, heldCount, uncertainCount, skippedKonka}}` 安得卡片的 `heldKeys` 列出合并后仍被扣留的车次键，`isUnverified` 表示装齐没有核实。安得数据是按条件取的（`narrow`）时返回 `409` |
 | `POST /api/v2/send-confirm` | 执行核对后的发送（群发或单聊发个人） | 入参：`{revision, ack, items: [{platform, keys[], primaryKey, text, chatId, isResend, earlyKeys[]}], personal: bool, personalTarget: string}`。测试模式返回 `403`。复核查询版本、车辆分组、扣留和结果不明状态，群发校验目标群及重发确认。安得人工提前发送须逐车选择并回传与当前 `heldKeys` 一致的 `earlyKeys` 和 `ack: true`。恒安不接受提前发送，结果不明的车仍禁止发送。发送归档沿用平台原规则，超时标 `uncertain`。 |
 | `GET /api/v2/accounts` | 获取 7 账号统一状态（不含任何令牌/密码） | 返回 `{ok, accounts[7]}`：含 `name`（自定义备注优先）、`defaultName`、`remark`、`loginUser`（实际登录用户名/主体）、`loginAccount`、`duplicateOf`（同平台串登告警）、`detail` |
 | `POST /api/v2/accounts/login` | 弹出对应账号独立 Edge 登录窗 | 入参：`{platform: "annto"\|"hengan"\|"konka", key, fresh?: bool}`。`fresh: true` 先清当前槽位浏览器缓存再开窗；若登录用户名与同平台其他槽位重复会自动拦截并保留窗口。前端轮询 `GET /api/v2/accounts` 读取 `loginState` / `loginMessage` |
@@ -55,15 +57,34 @@
 - **安得**：
   - `GET /api/state`（返回最新安得明细，含每行的 `_accountId` / `_accountName`、`_ocrPlate`、`_held`、`_repost`、`_sendUncertain`、`dataComplete`、`accountErrors`）
   - `GET /api/meta`（已积累的服务平台列表）
-  - `POST /api/export` 查询安得，工作台传 `{start, end, accounts, includePending, sendToWecom: false, dispatchStatus[], siteCodes[], vehicleCards}`。账号列表用 `["main"]`、`["zhilian"]` 或 `[]`（全部启用账号）。省略 accounts 保留旧版路径。工作台默认 `dispatchStatus: ["40"]`，取消全部状态限制后省略该字段。分账号查询也限制 CP 明细、齐套回查和司机历史。
+  - `POST /api/export` 查询安得，工作台传 `{workspace: true, start, end, accounts, force, jobId}`，取全部状态的单据；`workspace` 与 `dispatchStatus`、`siteCodes`、`vehicleCards` 同传会被拒绝。旧版页面仍可传 `{start, end, accounts, includePending, sendToWecom: false, dispatchStatus[], siteCodes[], vehicleCards}`。账号列表用 `["main"]`、`["zhilian"]` 或 `[]`（全部启用账号）。省略 accounts 保留旧版路径。分账号查询也限制 CP 明细、齐套回查和司机历史。
   - `GET /api/v2/annto-state` 返回 `supportsAccountQuery: true` 表示后端支持分账号查询。页面拿到的快照不含仅入 Excel 的行。单账号查询成功可以预览该账号车辆，覆盖不全时禁止切换初始化。原车次含多账号单据或跨账号出现重复 CP 时，需全账号重新查询。
   - `GET /api/config` / `POST /api/config`（企微 BotID/Secret/Webhook、分群路由支持 `annto/hengan/konka`、定时推送、导出目录、`excludeSites`/`excelOnlySites`）
   - `POST /api/command`（企微口令模拟测试：`{text}`）
 - **恒安**：
   - `GET /api/hengan/state`（返回 `summaryRows`、`compositionRows`、`customerRows`、`errors`、`stats`）
   - `POST /api/hengan/query`（`{start, end, bases: ["shandong","shangyu","wuhu"], force: true}`）
-  - `POST /api/hengan/config`（恒安 14:00/22:00 定时配置）
+  - `POST /api/hengan/config`（恒安定时配置：`dailyPush.times` 必须正好两个，最晚 `23:54`，否则拒绝。`GET` 的 `config.dailyPush` 带 `latest` 和 `timesWarning`）
 - **康佳 / 新飞（第一阶段只读）**：
   - `GET /api/konka/state`（返回 `rows[]`、`results[]`、`complete`、`accounts[]`，每行带 `_account: "konka"|"xinfei"`、`_stage: "departed"|"confirm"`、`_note`）
   - `POST /api/konka/query`（`{start, end, accounts: ["konka","xinfei"]}`）
 - **旧版对照页**：`GET /legacy`（备份自 v3.79 原页面）
+
+---
+
+## 三、`overview.units`：一行一条消息
+
+普通中心一趟一个，芜湖清水一个司机一个，恒安一趟一个。前端只展示，不自己推断能不能发。
+
+| 字段 | 含义 |
+| :--- | :--- |
+| `id`、`keys[]`、`pendingKeys[]` | 勾选用的编号；预览、发送、导出要传的车次键；未发车单的键（只能导出） |
+| `page`、`kind` | `normal` / `qingshui` / `hengan`；`car` / `pending` / `truck` / `trip` |
+| `code`、`label`、`reason` | 结论代码、显示文字、原因。代码有 `ready`、`repost`、`held`、`unverified`、`mixed`、`uncertain`、`sent`、`pending`，`stale`（上次获取失败的旧数据）、`corrupt`（发送记录异常），恒安另有 `before14`、`departure`、`wait22`、`expired` |
+| `canSend`、`canExport`、`defaultChecked` | 能不能发、能不能导出、获取后是否默认勾选 |
+| `ack` | 进预览前要人工确认的类型：`early`（未齐套或未核实）、`resend`（重发或含旧单）、空 |
+| `plate`、`plateSource`、`transitPlate`、`fixedPlate` | 真实车牌、来自哪一级、在途车牌、已固定车牌 |
+| `readyCount`、`totalCount`、`pendingList[]` | 已装齐几张、共几张、差哪几张 |
+| `lines[]` | 每张单：`cp`、`status`、`ready`、`time`、`qty`、`volume`、`counted`（是否计入合计）、`sentAt` 等 |
+| `checks[]` | 逐条判定：`rule`（对应规则清单的 id）、`state`（`ok` / `no` / `warn`）、`title`、`detail` |
+| `manual`、`refetch`、`partial` | 恒安：为什么要人工发；过了 14:00 要重新获取；只走了一部分 |
