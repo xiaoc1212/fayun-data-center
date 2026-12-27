@@ -9,19 +9,17 @@
     annto: null, hengan: null, konka: null,
     config: null, meta: null, records: null, rules: null,
 
-    logistics: "", locationFilter: "", loadFilter: "", lastExport: {},
-    q: "",
+    lastExport: {},
     open: "",                // 右侧正在看的车
     sel: {},                 // 勾选袋：单元 id -> true，导出与预览共用，切分页和改筛选都不清空
     moved: {},               // 单元 id -> early | resend：在详情里人工确认过的车
     drafts: {},              // 单元 id -> {base: 原文, text: 手改后}
     lost: {},                // 单元 id -> 数据更新后没有套用的手改内容
-    board: {},               // 安得、恒安两页各自的分页、筛选和展开状态（见 board.js）
+    board: {},               // 三个平台各自的分页、筛选和展开状态（见 board.js）
     policy: null,            // 规则清单 /api/v2/policy
 
     range: {},               // 每个页面自己的日期
     dirty: {},               // 改了日期还没查
-    acc: { konka: "all" },
     pg: {},                  // 各表当前页码（1-based）
     pageSize: 20,            // 每页显示条数上限（20 / 50 / 100 / 0=全部）
 
@@ -40,7 +38,7 @@
   };
 
   var PLAT = { annto: "安得", hengan: "恒安", konka: "敏思达" };
-  var TAB = { ready: "可发", check: "需核对", wait: "暂不可发", sent: "已发送", show: "只读" };
+  var TAB = { ready: "可发", check: "需核对", wait: "暂不可发", sent: "已发送" };
   var VIEWS = ["annto", "hengan", "konka", "groups", "tasks", "records", "accounts", "alias", "policy", "bot", "init", "data"];
 
   // ==================== 小工具 ====================
@@ -61,13 +59,7 @@
   function hm(t) { t = String(t || ""); return t.length >= 16 ? t.slice(11, 16) : ""; }
   function mdhm(t) { return (md(t) + " " + hm(t)).trim(); }
   function uniq(a) { return a.filter(function (x, i) { return x && a.indexOf(x) === i; }); }
-  function sum(rows, k) { return rows.reduce(function (a, r) { return a + Number(r[k] || 0); }, 0); }
   function words(t) { return String(t || "").split(/[,，、;；\s]+/).filter(Boolean); }
-  function matchesSearch(values, terms) {
-    if (!terms.length) return true;
-    var text = values.flat(Infinity).filter(Boolean).join(" ").toLowerCase();
-    return terms.some(function (term) { return text.includes(term); });
-  }
 
   function api(url, body) {
     var opt = body === undefined ? { cache: "no-store" } : {
@@ -268,7 +260,7 @@
       api("/api/hengan/state"), api("/api/konka/state"), api("/api/v2/records"), S.policy || api("/api/v2/policy")
     ]).then(function (r) {
       if (r[7].ok) S.policy = r[7];
-      S.before = { annto: B.units("annto"), hengan: B.units("hengan") };
+      S.before = { annto: B.units("annto"), hengan: B.units("hengan"), konka: B.units("konka") };
       S.pending = false;
       S.oldService = r[3]._http === 404;
       if (r[3]._http === 200 && r[3].supportsWorkspace !== true) S.oldService = true;
@@ -287,10 +279,7 @@
         var next = okState(r[i + 3], S[p]);
         if (S[p] && next && (next.revision || next.exportedAt || next.queriedAt) !==
             (S[p].revision || S[p].exportedAt || S[p].queriedAt)) {
-          if (B.has(p)) B.updated(p, S.before[p]);
-          else [S.sel, S.moved, S.drafts].forEach(function (map) {
-            Object.keys(map).forEach(function (id) { if (id.startsWith(p + "::")) delete map[id]; });
-          });
+          B.updated(p, S.before[p]);
         }
         S[p] = next;
       });
@@ -313,7 +302,7 @@
     if (!S.ov) return;
     var by = {};
     S.ov.items.forEach(function (x) { by[x.id] = x; });
-    ["annto", "hengan"].forEach(function (p) { B.units(p).forEach(function (u) { by[u.id] = u; }); });
+    ["annto", "hengan", "konka"].forEach(function (p) { B.units(p).forEach(function (u) { by[u.id] = u; }); });
     [S.sel, S.moved, S.drafts].forEach(function (m) { Object.keys(m).forEach(function (id) { if (!by[id]) delete m[id]; }); });
     Object.keys(S.moved).forEach(function (id) { if (by[id].ack !== S.moved[id]) delete S.moved[id]; });
   }
@@ -324,7 +313,7 @@
 
   // 每分钟看一眼有没有新结果；列表不自动换，只提示
   function signature(ov) {
-    return JSON.stringify(ov.items.map(function (x) { return [x.id, x.bucket, x.statusTag, x.messageText]; }));
+    return JSON.stringify([ov.items.map(function (x) { return [x.id, x.bucket, x.statusTag, x.messageText]; }), ov.units.konka.map(function (u) { return [u.id, u.code, u.qty]; })]);
   }
   setInterval(function () {
     if (document.hidden || S.view === "confirm" || Object.keys(S.busy).length || S.polling) return;
@@ -380,8 +369,8 @@
     if (!S.ov) return [];
     var bad = corrupt();
     return S.ov.items.map(function (x) {
-      var g = x.platform === "konka" ? "show" : { ready: "ready", review: "check", waiting: "wait", sent: "sent" }[x.bucket] || "check";
-      return { x: x, id: x.id, g: g, tag: g === "check" && bad ? "不知道发没发过" : TAB[g], why: x.heldReason || (g === "show" ? "只展示，不发群" : "") };
+      var g = { ready: "ready", review: "check", waiting: "wait", sent: "sent" }[x.bucket] || "check";
+      return { x: x, id: x.id, g: g, tag: g === "check" && bad ? "不知道发没发过" : TAB[g], why: x.heldReason || "" };
     });
   }
   function lines(t) {
@@ -407,12 +396,6 @@
   }
   function gapStrip(p) {
     var g = gaps(p), h = "";
-    if (S.acc[p] && S.acc[p] !== "all") {
-      g.bad = g.bad.filter(function (a) { return a.key === S.acc[p]; });
-      var scoped = S[p].scopeResults || S[p].results;
-      if (scoped) g.errs = scoped.filter(function (x) { return !x.ok && x.key === S.acc[p]; })
-        .map(function (x) { return x.message; });
-    }
     if (g.bad.length) {
       var one = g.bad.length === 1 ? g.bad[0] : null, wait = one && one.loginState === "waiting";
       h += '<div class="strip" role="alert"><span><b>' + esc(g.bad.map(accName).join("、")) + "需要登录。</b> 登录后可联网更新数据。</span>"
@@ -478,7 +461,7 @@
     }
     var scr = [].map.call(page.querySelectorAll("[data-scr]"), function (x) { return [x.getAttribute("data-scr"), x.scrollLeft, x.scrollTop]; });
     page.innerHTML = S.oldService ? '<section class="card pad" role="alert">页面已更新，请重启操作台服务后刷新本页，以使用按基地查询和手动导出。</section>'
-      : B.has(S.view) ? B.render(S.view) : SOURCES[S.view] ? vPlatform()
+      : B.has(S.view) ? B.render(S.view)
       : { confirm: vConfirm, groups: vGroups, tasks: vTasks, records: vRecords, accounts: vAccounts, alias: vAlias, policy: vPolicy, bot: vBot, init: vInit, data: vData }[S.view]();
     if (S.busy.query) {
       page.querySelectorAll('.query-panel input, .query-panel select, .query-panel button:not([data-a="cancelJobs"])')
@@ -497,7 +480,7 @@
     if (keep.s != null) try { to.setSelectionRange(keep.s, keep.e); } catch (e) { /* 日期框没有光标 */ }
   }
   function go(v) {
-    if (v !== "confirm" && !(S.view === "confirm" && S.cf.source === v)) { S.open = ""; if (B.has(v)) B.stateOf(v).shut = false; if (S.view === "konka") resetLocal(); }
+    if (v !== "confirm" && !(S.view === "confirm" && S.cf.source === v)) { S.open = ""; if (B.has(v)) B.stateOf(v).shut = false; }
     S.view = v;
     if (SOURCES[v]) try { localStorage.setItem("console.platform", v); } catch (e) {}
     if (v !== "confirm") { S.cf = null; try { history.replaceState(null, "", "#" + v); } catch (e) { /* 地址栏改不了没关系 */ } }
@@ -547,9 +530,6 @@
       return '<th scope="col"' + (h[2] ? ' class="n"' : "") + ' style="width:' + h[1] + '%">' + h[0] + "</th>";
     }).join("") + "</tr></thead><tbody>" + rows.join("") + "</tbody></table></div>";
   }
-  function search(placeholder) {
-    return '<input id="q" class="in" type="search" aria-label="在结果中搜索" placeholder="' + esc(placeholder || "搜司机、车牌、单号、地址") + '" value="' + esc(S.q) + '" data-f="q" title="可粘贴多个单号，用逗号、空格或换行分隔">';
-  }
   function field(id, label, html) { return '<div class="fd"><label for="' + id + '">' + label + "</label>" + html + "</div>"; }
   function fv(k, def) { return S.form[k] !== undefined ? S.form[k] : def; }
   function input(k, def, more) { return '<input class="in" id="f-' + k + '" data-form="' + k + '" value="' + esc(fv(k, def)) + '" ' + (more || "") + ">"; }
@@ -578,14 +558,6 @@
     if (v === "annto") {
     }
     return { error: "", warn: "" };
-  }
-  function vSide(v) {
-    var x = v.x, why = (x.explain || []).map(function (e) { return [e.title, e.detail]; }).concat([
-      ["司机", [x.driver, x.phone].filter(Boolean).join(" ")], ["单号", x.orderNo], ["收货地址", x.address], ["发群", "目标群和消息格式还没定，现在只看不发"]]);
-    return '<div class="col"><div class="row between"><span class="pl plate">' + esc(x.plate || "没有车牌") + '</span><span class="tag show">' + v.tag + "</span></div>"
-      + '<div><h2 style="margin-bottom:6px;font-size:14px">判定依据</h2><dl class="why">' + why.map(function (e) {
-        return "<dt>" + esc(e[0]) + "</dt><dd>" + esc(e[1] || "没有") + "</dd>";
-      }).join("") + "</dl></div></div>";
   }
   function targets() { return (S.ov && S.ov.wecom && S.ov.wecom.personalTargets) || []; }
   function meNow() { var t = targets(); return fv("me", t[0] ? t[0].id : ""); }
@@ -643,7 +615,7 @@
   }
   function vConfirm() {
     var f = S.cf;
-    if (!f) { S.view = "annto"; return vPlatform(); }
+    if (!f) { S.view = "annto"; return B.render("annto"); }
     var cs = cfCards(), n = cs.length, nF = cs.filter(function (c) { return c.early || (!f.personal && flagOf(c)); }).length;
     var unk = cs.filter(function (c) { return c.out === "unknown"; }).length, fail = cs.filter(function (c) { return c.out === "fail"; }).length;
     var title = !f.done ? "核对 " + n + " 条消息，" + (f.personal ? "发给个人" : "发到 " + f.groups.length + " 个群")
@@ -742,71 +714,15 @@
     });
   }
 
-  // 安得、恒安的页面在 board.js 和 page_*.js；下面只剩康佳 / 新飞的只读页面。
+  // 三个平台的页面在 board.js 和 page_*.js
   var SOURCES = {
     annto: { name: "安得 · 数字化运营平台" },
     hengan: { name: "恒安 · 恒快发" },
-    konka: { name: "敏思达 · 康佳 / 新飞", url: "https://tms.konka.com/msd/login", scopes: [["all","全部"],["konka","康佳"],["xinfei","新飞"]] }
+    konka: { name: "敏思达 · 康佳 / 新飞" }
   };
 
   function wait() { return '<p class="blank">' + (S.ovErr ? esc(S.ovErr) : "正在读取数据…") + '</p>'; }
   function clearSelection() { S.sel = {}; S.open = ""; S.moved = {}; resetPages(); }
-  function resetLocal() {
-    Object.keys(S.sel).forEach(function (id) { if (id.startsWith("konka::")) delete S.sel[id]; });
-    S.open = ""; S.q = ""; S.logistics = ""; S.locationFilter = ""; S.loadFilter = ""; resetPages();
-  }
-  function scopeName() {
-    return S.acc.konka === "all" ? "全部账号" : "仅" + SOURCES.konka.scopes.find(function (x) { return x[0] === S.acc.konka; })[1];
-  }
-  function onlinePanel(p) {
-    var spec = SOURCES[p], r = rangeOf(p), t = dayAgo(0), chk = validateQuery(p);
-    var dates = [[t, "今天"], [dayAgo(2), "近 3 天"], [dayAgo(6), "近 7 天"]];
-    var h = '<section class="card query-panel"><div class="bar"><div class="row">'
-      + seg("range", dates, r.to === t ? r.from : "", "日期")
-      + '<input class="in" type="date" id="from" aria-label="开始日期" data-f="from" value="' + esc(r.from) + '">至'
-      + '<input class="in" type="date" id="to" aria-label="结束日期" data-f="to" value="' + esc(r.to) + '">'
-      + seg("acc", spec.scopes, S.acc[p], "账号")
-      + '</div><div class="row"><button class="b1" data-a="query" data-v="' + p + '"' + (S.busy.query || chk.error ? ' disabled' : '') + '>'
-      + (S.busy.query ? '查询中…' : '联网查询 · ' + scopeName()) + '</button>'
-      + (S.busy.query ? '<button class="b-stop" data-a="cancelJobs" data-v="' + p + '">中止</button>' : '') + '</div></div>';
-    if (chk.error || chk.warn) h += '<div class="note warn-t">' + esc(chk.error || chk.warn) + '</div>';
-    if (S.dirty[p]) h += '<div class="note warn-t">联网条件已修改，当前仍显示上次结果。</div>';
-    return h + '</section>' + gapStrip(p);
-  }
-  function selectMenu(f, label, options, current) {
-    return '<select id="' + f + '" class="in" aria-label="' + label + '" data-f="' + f + '"><option value="">' + label + ' · 全部</option>'
-      + options.map(function (x) { return '<option value="' + esc(x) + '"' + (current === x ? " selected" : "") + '>' + esc(x) + '</option>'; }).join("") + '</select>';
-  }
-  function loadingLabel(r) {
-    if (!r["装车时间"]) return "无装车记录";
-    if (!(Number(r["计划台数"]) > 0)) return "有装车记录";
-    return Number(r["台数"]) >= Number(r["计划台数"]) ? "已装齐" : "部分装车";
-  }
-  function filteredTrips(p) {
-    var st = S[p], by = {}, raw = st.rows || [];
-    items().forEach(function (v) { if (v.x.platform === p) by[v.x.key] = v; });
-    var scoped = raw.filter(function (r) { return S.acc[p] === "all" || r._account === S.acc[p]; });
-    var status = function (r) { return r["系统状态"] || "未知"; };
-    var terms = words(S.q.toLowerCase());
-    var rows = scoped.filter(function (r) {
-      if (S.logistics && status(r) !== S.logistics) return false;
-      if (S.locationFilter && r["发货仓库"] !== S.locationFilter) return false;
-      if (S.loadFilter && S.loadFilter !== loadingLabel(r)) return false;
-      return matchesSearch([r["车牌号"], r["换车前车牌"], r["司机名字"], r["电话"], r["账号"], r["发货仓库"], r["单号"], r["品类"],
-        (r["客户"] || []).map(function (c) { return [c["客户"], c["地址"], c["运单号"]]; })], terms);
-    });
-    return { p: p, by: by, rows: rows, statuses: uniq(scoped.map(status)), places: uniq(scoped.map(function (r) { return r["发货仓库"]; })),
-      loads: uniq(scoped.map(loadingLabel)), total: scoped.length };
-  }
-  function tripId(p,r) { return p + "::" + r._key; }
-  function selectedRows(model) { return model.rows.filter(function (r) { return S.sel[tripId(model.p, r)]; }); }
-  function pickRows(kind) {
-    var model = filteredTrips(S.view);
-    model.rows.forEach(function (r) {
-      if (kind === "all" && !r._stale) S.sel[tripId(model.p, r)] = true; else delete S.sel[tripId(model.p, r)];
-    });
-    render();
-  }
   function exportKeys(p, body) {
     var st = S[p];
     if (S.busy.exporting || (body.keys && !body.keys.length)) return;
@@ -818,66 +734,6 @@
       render();
     });
   }
-  function exportRows() {
-    var model = filteredTrips(S.view), selected = selectedRows(model);
-    exportKeys(S.view, { keys: (selected.length ? selected : model.rows).map(function (r) { return r._key; }) });
-  }
-
-  function tripTable(model) {
-    var p = model.p, pg = paginate(p, model.rows);
-    var page = pg.rows.filter(function (r) { return !r._stale; });
-    var checked = page.length && page.every(function (r) { return S.sel[tripId(p,r)]; });
-    var heads = [['<input type="checkbox" data-c="page" aria-label="全选本页"' + (checked ? " checked" : "") + (!page.length ? " disabled" : "") + '>',4],
-      ["物流状态",9], ["发车 / 装车",9], ["账号 / 发货地",11], ["车牌 / 司机",12], ["客户 / 收货地址",18], ["台数",6,1],["方数",8,1],["吨",6,1], ["发车判定",9], ["运输单 / 品类",12]];
-    return table(p,1080,heads,pg.rows.map(function (r) {
-      var id = tripId(p,r), plate = r["车牌号"], time = r["发车时间"] || r["装车时间"] || r["建单时间"], customers = r["客户"] || [];
-      return '<tr' + (S.open === id || S.sel[id] ? ' class="on"' : '') + '><td><input type="checkbox" data-c="pick" data-v="' + esc(id)
-        + '" aria-label="选择 ' + esc(plate) + '"' + (S.sel[id] ? " checked" : "") + (r._stale ? " disabled" : "") + '></td>'
-        + '<td>' + docBadge(r["系统状态"] || "未知") + '</td><td>' + esc(mdhm(time))
-        + (!r["发车时间"] ? '<div class="s">' + (r["装车时间"] ? "装车" : "建单") + '</div>' : "") + '</td><td>' + esc(r["账号"])
-        + '<div class="s">' + esc(r["发货仓库"]) + '</div></td>'
-        + '<td><button class="lk pl" data-a="inspect" data-v="' + esc(id) + '">' + esc(plate || "详情") + '</button>'
-        + (r["换车前车牌"] ? '<div class="s">原车 ' + esc(r["换车前车牌"]) + '</div>' : "")
-        + '<div>' + esc(r["司机名字"]) + '</div><div class="s">' + esc(r["电话"]) + '</div></td><td>' + esc(customers.map(function(c){return c["客户"];}).join("、"))
-        + '<div class="s">' + esc(customers.map(function(c){return c["地址"];}).join("；")) + '</div></td><td class="n">' + num(r["台数"],0)
-        + (r["计划台数"] !== r["台数"] ? '<div class="s">计划 ' + num(r["计划台数"],0) + '</div>' : "")
-        + '</td><td class="n">' + num(r["体积"],4) + '</td><td class="n">' + num(r["重量"],3) + '</td><td>'
-        + (r._stage === "departed" ? "已发车" : "待确认") + '<div class="warn-t s">' + esc(r._stale ? "上次查询失败" : r._note || loadingLabel(r)) + '</div>'
-        + '</td><td>' + esc(r["单号"]) + '<div class="s" title="运单号">' + esc(customers.flatMap(function(c){ return c["运单号"] || []; }).join("、")) + '</div><div class="s">' + esc((r["品类"] || []).join("、")) + '</div></td></tr>';
-    })) + pagerHtml(p,pg);
-  }
-
-  function vPlatform() {
-    var p = "konka", spec = SOURCES[p], st = S[p];
-    if (!st) return wait();
-    var model = filteredTrips(p), rows = model.rows, picked = selectedRows(model), n = picked.length;
-    var targets = n ? picked : rows, dir = S.records && S.records.exportDirs[p];
-    var h = '<header class="head"><div><div class="ttl"><h1>' + spec.name + '</h1><a class="s" href="' + spec.url + '" target="_blank" rel="noopener noreferrer">打开平台 ↗</a></div>'
-      + '<div class="s">' + esc(whenText(metaOf(p))) + ' · 只读，不发群</div></div><div class="row">'
-      + (S.lastExport[p] ? '<button class="lk" data-a="file" data-v="' + esc(S.lastExport[p]) + '">打开刚导出的文件</button>' : '')
-      + '<button class="b" data-a="dir" data-v="' + esc(dir) + '"' + (!dir ? ' disabled' : '') + '>打开目录</button>'
-      + '<button class="b" data-a="exportRows"' + (!targets.length || S.busy.exporting || S.busy.query || targets.some(function (r) { return r._stale; }) ? ' disabled' : '') + '>'
-      + (S.busy.exporting ? '导出中…' : '导出 Excel · ' + (n ? "已选 " : "筛选 ") + targets.length + ' 辆') + '</button></div></header>' + onlinePanel(p);
-    var coverage = st.scopeResults || st.results || [];
-    if (!st.empty) h += '<div class="s coverage">数据更新　' + esc(spec.scopes.slice(1).map(function (x) {
-      var hit = coverage.find(function (a) { return a.key === x[0]; });
-      return x[1] + ' ' + (hit ? (hit.ok ? mdhm(hit.updatedAt || st.queriedAt) : "失败 · 旧数据不可操作") : "未查");
-    }).join("　 /　 ")) + '</div>';
-    h += '<section class="card"><div class="bar filters"><div class="row"><b>本地筛选</b>'
-      + selectMenu("locationFilter","发货仓库",model.places,S.locationFilter) + selectMenu("logistics","物流状态",model.statuses,S.logistics)
-      + selectMenu("loadFilter","装车情况",model.loads,S.loadFilter) + search("车牌、司机、电话、单号、客户、地址")
-      + '<button class="lk" data-a="localReset">重置</button></div></div>'
-      + '<div class="bar"><div class="row"><b>按车汇总</b></div><div class="row"><button class="lk" data-a="selectTrips" data-v="all">全选筛选结果</button>'
-      + '<button class="lk" data-a="selectTrips" data-v="none">取消选择</button></div></div>'
-      + '<div class="foot totals"><b>共 ' + rows.length + ' 辆　' + num(sum(rows,"台数"),0) + ' 台　' + num(sum(rows,"体积"),4) + ' 方　' + num(sum(rows,"重量"),3) + ' 吨</b><span>已选 ' + n + ' 辆'
-      + (n ? ' / ' + num(sum(picked,"体积"),4) + ' 方' : '') + '</span></div>'
-      + (rows.length ? tripTable(model) : '<p class="blank">' + (st.empty ? '请选择日期和范围后联网查询' : model.total ? '没有符合筛选条件的车次' : '当前范围没有缓存车次，可联网查询') + '</p>') + '</section>';
-    var active = rows.find(function (r) { return tripId(p,r) === S.open; });
-    if (active && model.by[active._key]) h += '<aside class="drawer card" aria-label="车辆详情"><div class="bar"><b>车辆详情</b>'
-      + '<button class="b" data-a="inspect" data-v="">关闭</button></div><div class="pad">' + vSide(model.by[active._key]) + '</div></aside>';
-    return h;
-  }
-
   // ==================== 记录与 Excel ====================
   var OUT = { sent: ["sent", "已发送"], failed: ["red", "发送失败"], uncertain: ["check", "结果不明"], sending: ["", "发送中"], confirmed_sent: ["sent", "人工标为已发"], confirmed_retry: ["", "已放回可发"] };
   function size(n) { return n > 1048576 ? num(n / 1048576, 1) + " MB" : Math.max(1, Math.round((n || 0) / 1024)) + " KB"; }
@@ -938,7 +794,7 @@
   // 给接手人查的完整规则清单。内容来自后端 policy_catalog.py，只读
   function sPolicy() {
     if (!S.policy) return wait();
-    var pages = [["normal", "安得 · 普通中心"], ["qingshui", "安得 · 芜湖清水"], ["hengan", "恒安"]];
+    var pages = [["normal", "安得 · 普通中心"], ["qingshui", "安得 · 芜湖清水"], ["hengan", "恒安"], ["plan", "敏思达 · 待发计划"], ["records", "敏思达 · 发运记录"]];
     return pages.map(function (p) {
       return '<section class="card"><div class="bar"><h2>' + p[1] + "</h2></div>" + table("policy-" + p[0], 860, [["规则", 18], ["内容", 36], ["对谁生效", 16], ["为什么", 30]],
         S.policy.rules.filter(function (r) { return r.page === p[0]; }).map(function (r) {
@@ -1239,7 +1095,6 @@
     var r = Object.assign({}, rangeOf(v === "init" ? "todo" : v));
     var chk = validateQuery(v === "init" ? "todo" : v);
     if (chk.error) { say(chk.error, true); return; }
-    if (v === "konka") resetLocal();
     closeAllFinishedJobs();
     S.busy.query = 1; render();
     var one = {
@@ -1258,9 +1113,9 @@
         return api("/api/hengan/query", { start: r.from, end: r.to, bases: keys, force: true, jobId: jobId }).then(function (d) { return [d, d.refreshedCount || 0]; });
       },
       konka: function () {
-        var jobId = makeJobId("konka");
-        attachSSE(jobId, "联网查询 · " + scopeName() + "（" + r.from + " ~ " + r.to + "）", "konka");
-        return api("/api/konka/query", { start: r.from, end: r.to, accounts: S.acc.konka === "all" ? ["konka", "xinfei"] : [S.acc.konka], jobId: jobId }).then(function (d) { return [d, (d.rows || []).length]; });
+        var jobId = makeJobId("konka"), keys = B.sources("konka");
+        attachSSE(jobId, "联网获取敏思达 · " + (keys.length === 1 ? "部分账号" : "全部账号") + "（" + r.from + " ~ " + r.to + "）", "konka");
+        return api("/api/konka/query", { start: r.from, end: r.to, accounts: keys, jobId: jobId }).then(function (d) { return [d, (d.rows || []).length]; });
       }
     };
     Promise.all(plats.map(function (p) { return one[p]().then(function (x) { return [p, x[0], x[1]]; }); })).then(function (res) {
@@ -1276,7 +1131,7 @@
       var cancelled = res.filter(function (x) { return x[1].cancelled; });
       var bad = res.filter(function (x) { return !x[1].ok && !x[1].cancelled; });
       if (good.length) {
-        if (v === "konka") resetLocal(); else resetPages();
+        resetPages();
         good.forEach(function (x) { S.range[x[0]] = { from: r.from, to: r.to }; S.dirty[x[0]] = false; });
       }
       var msg = (good.length ? "获取完成：" + good.map(function (x) { return PLAT[x[0]] + " " + x[2] + " 行数据"; }).join("，") + "。" : "")
@@ -1313,9 +1168,6 @@
   var A = {
     closeToast: function () { say(""); },
     go: function (v) { say(""); go(v); },
-    inspect: function (id) { S.open = S.open === id ? "" : id; render(); },
-    selectTrips: pickRows,
-    exportRows: exportRows,
     open: function (v) { openPath(v, true); },
     file: function (v) { openPath(v, false); },
     dir: function (v) { openPath(v, true); },
@@ -1351,8 +1203,6 @@
     logGot: function (v) { var a = byId(S.records.attempts, v); resolve(a.platform, a.unit_key, "mark_sent", a.id); },
     logNot: function (v) { var a = byId(S.records.attempts, v); resolve(a.platform, a.unit_key, "allow_retry", a.id); },
 
-    acc: function (v) { if (!S.busy.query) { S.acc[S.view] = v; resetLocal(); render(); } },
-    localReset: function () { resetLocal(); render(); },
     pgGo: function (v) { var p = v.split(":"); S.pg[p[0]] = Math.max(1, +p[1] || 1); render(); },
     progToggle: function () { S.progOpen = !S.progOpen; drawProgress(); },
     progDismissAll: function () {
@@ -1590,7 +1440,6 @@
       try { localStorage.setItem("console.pageSize", String(S.pageSize)); } catch (e) {}
       resetPages(); render(); return;
     }
-    if (["q","logistics","locationFilter","loadFilter"].includes(f)) { S[f] = v; resetPages(); render(); return; }
   }
   function onInput(e) {
     var el = e.target;
@@ -1624,13 +1473,7 @@
   document.addEventListener("change", function (e) {
     var el = e.target, c = el.getAttribute("data-c"), v = el.getAttribute("data-v");
     if (B.change(c, v, el)) return;
-    if (c === "pick") { if (el.checked) S.sel[v] = true; else delete S.sel[v]; render(); }
-    else if (c === "page") {
-      var p = S.view;
-      paginate(p, filteredTrips(p).rows).rows.forEach(function (r) { if (!r._stale && el.checked) S.sel[tripId(p,r)] = true; else delete S.sel[tripId(p,r)]; });
-      render();
-    }
-    else if (c === "ack") { S.cf.ack = el.checked; render(); }
+    if (c === "ack") { S.cf.ack = el.checked; render(); }
     else if (c === "initPlat") { S.init.plats[v] = el.checked; render(); }
     else if (el.hasAttribute("data-f") && (el.type === "date" || el.tagName === "SELECT")) onField(el);
     else if (el.hasAttribute("data-rt") && (el.type === "checkbox" || el.tagName === "SELECT")) {
@@ -1643,7 +1486,7 @@
     else if (el.hasAttribute("data-draw")) render();
   });
 
-  // ==================== 装配安得、恒安两页 ====================
+  // ==================== 装配三个平台的页面 ====================
   var C = {
     S: S, esc: esc, num: num, md: md, hm: hm, mdhm: mdhm, clock: function () { return (S.ov && S.ov.now) || now(); }, dayAgo: dayAgo, lines: lines, api: api, say: say,
     render: function () { render(); }, refresh: function () { return refresh(); }, wait: wait, resetPages: resetPages, paginate: paginate, pagerHtml: pagerHtml,
@@ -1660,6 +1503,7 @@
   C.actions(B.actions);
   window.AnntoPage(C, B);
   window.HenganPage(C, B);
+  window.KonkaPage(C, B);
 
   // ==================== 启动 ====================
   try {

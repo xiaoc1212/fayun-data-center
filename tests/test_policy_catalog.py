@@ -31,7 +31,7 @@ class Catalog(unittest.TestCase):
         for rid, r in self.rules.items():
             for field in ("title", "short", "scope", "why", "tests"):
                 self.assertTrue(r[field], "%s 缺少 %s" % (rid, field))
-            self.assertIn(r["page"], ("normal", "qingshui", "hengan"))
+            self.assertIn(r["page"], ("normal", "qingshui", "hengan", "plan", "records"))
             for name in r["tests"]:
                 module, cls, method = name.split(".")
                 self.assertTrue(callable(getattr(getattr(importlib.import_module(module), cls), method, None)), name)
@@ -45,6 +45,7 @@ class Catalog(unittest.TestCase):
         self.assertEqual(p["annto-excel-only"]["sites"], S.excel_only_sites())
         self.assertEqual((p["annto-zhilian"]["sites"], len(p["annto-zhilian"]["cities"])), (["无锡基干中心"], 16))
         self.assertEqual((p["hg-gate"]["gate"], p["hg-late"]["cutoff"]), ("14:00", "22:00"))
+        self.assertEqual((p["kk-merge"]["hours"], p["kk-merge"]["nearMinutes"], p["kk-plan"]["lookbackDays"]), (48, 120, 45))
         self.assertEqual((p["hg-push"]["perDay"], p["hg-push"]["latest"]), (2, H.PUSH_LATEST))
 
     def test_text_follows_the_configuration(self):
@@ -55,11 +56,12 @@ class Catalog(unittest.TestCase):
 
     def test_checks_and_pages_only_refer_to_known_rules(self):
         used = set()
-        for name in ("verdicts.py", os.path.join("static", "page_annto.js"), os.path.join("static", "page_hengan.js")):
+        for name in ("verdicts.py", os.path.join("static", "page_annto.js"), os.path.join("static", "page_hengan.js"),
+                     "konka_units.py", os.path.join("static", "page_konka.js")):
             path = os.path.join(sandbox.APP, name)
             if os.path.exists(path):
                 with open(path, encoding="utf-8") as f:
-                    used |= set(re.findall(r'"((?:annto|qs|hg)-[a-z-]+)"', f.read()))
+                    used |= set(re.findall(r'"((?:annto|qs|hg|kk)-[a-z-]+)"', f.read()))
         self.assertTrue(used)
         self.assertLessEqual(used, set(self.rules))
 

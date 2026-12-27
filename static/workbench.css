@@ -220,7 +220,6 @@ button.lk.pl{color:#1551B5}
 .query-panel>.bar{border-bottom:0;gap:12px}
 .query-panel .row{gap:8px 12px}
 .query-panel .in[type=date]{padding:0 6px}
-.coverage{margin:-6px 0 0 2px}
 .filters>.row{flex:1 1 780px;min-width:0}
 .bar #q{width:280px;max-width:100%}
 .bar select.in{max-width:min(220px,100%);text-overflow:ellipsis}
@@ -231,14 +230,12 @@ button.lk.pl{color:#1551B5}
 .t tbody tr:hover td{background:#f5f9ff}
 .t input[type=checkbox]{width:17px;height:17px;accent-color:#1551b5;cursor:pointer}
 .t .pl{font-weight:600;white-space:normal}
-.drawer{position:fixed;right:0;top:0;width:min(410px,100%);max-height:100vh;overflow:auto;z-index:25;border-radius:0 0 0 12px;box-shadow:-10px 6px 38px #102d4933}
-.drawer>.bar{position:sticky;top:0;background:white;z-index:1}
-.drawer .box{width:100%;resize:vertical}
-.drawer .why{overflow-wrap:anywhere}
-/* ==================== 安得、恒安两页（board.js） ==================== */
-/* 主色随分页变：普通中心蓝、芜湖清水紫、恒安青 */
+/* ==================== 三个平台共用的骨架（board.js） ==================== */
+/* 主色随分页变：普通中心蓝、芜湖清水紫、恒安青，敏思达待发计划橄榄、发运记录靛蓝 */
 .bd{--k:#1551B5;--kd:#0E3C8A;--kl:#EAF1FC;--kb:#BCD0F0;display:flex;flex-direction:column;gap:8px;min-width:0;font-size:13px}
 .bd.qingshui{--k:#6B3FA0;--kd:#4F2C7C;--kl:#F3EDFA;--kb:#D5C2EA}
+.bd.plan{--k:#5C6B1F;--kd:#3F4A12;--kl:#F3F6E4;--kb:#CDD7A3}
+.bd.records{--k:#3B4BA3;--kd:#28357A;--kl:#EEF0FB;--kb:#C3CAEE}
 .bd.hengan{--k:#0F6A73;--kd:#0A4B52;--kl:#E6F3F4;--kb:#B0D5D8}
 .bd h1{font-size:18px}
 .bd h2{display:flex;align-items:baseline;gap:8px;font-size:14px;white-space:nowrap}
@@ -281,6 +278,10 @@ button.lk.pl{color:#1551B5}
 .btabs .qingshui{background:#F3EDFA;color:#4F2C7C}
 .btabs .normal[aria-selected=true]{border-color:#1551B5;background:#1551B5;color:#fff}
 .btabs .qingshui[aria-selected=true]{border-color:#6B3FA0;background:#6B3FA0;color:#fff}
+.btabs .plan{background:#F3F6E4;color:#3F4A12}
+.btabs .records{background:#EEF0FB;color:#28357A}
+.btabs .plan[aria-selected=true]{border-color:#5C6B1F;background:#5C6B1F;color:#fff}
+.btabs .records[aria-selected=true]{border-color:#3B4BA3;background:#3B4BA3;color:#fff}
 .btabs>.s{align-self:center;margin-left:6px}
 
 /* 本页规则：米色，和操作区分开 */
@@ -362,14 +363,15 @@ button.lk.pl{color:#1551B5}
 .pickcell label{display:grid;place-items:center;width:100%;height:100%;min-height:40px;cursor:pointer}
 .t.bt th.pickcell label{min-height:41px}
 .vd{display:inline-block;padding:1px 7px;border-radius:4px;background:#E6EAEC;color:#46525A;font-size:12px;font-weight:600;white-space:nowrap}
-.vd.ready,.vd.repost{background:#DDF1E6;color:#12523F}
-.vd.held,.vd.unverified,.vd.before14,.vd.departure,.vd.wait22,.vd.refetch{background:#FDE6D2;color:#7A3500}
+.vd.ready,.vd.repost,.vd.departed{background:#DDF1E6;color:#12523F}
+.vd.held,.vd.unverified,.vd.before14,.vd.departure,.vd.confirm,.vd.unmatched,.vd.wait22,.vd.refetch{background:#FDE6D2;color:#7A3500}
 .vd.uncertain,.vd.mixed,.vd.expired{background:#FBE3E1;color:#A3211A}
 .mini{display:inline-block;margin-left:4px;padding:0 5px;border-radius:3px;background:#E6EAEC;color:#46525A;font-size:11px;font-weight:600;white-space:nowrap}
 .mini.red{background:#A3211A;color:#fff}
 .mini.warn{background:#FDE6D2;color:#7A3500}
 .mini.ok{background:#DDF1E6;color:#12523F}
 .mini.acc{background:#E5EFFB;color:#0E3C8A}
+.t.bt .kd{font-size:12px}
 .t.bt .pl{font-size:14px;font-weight:500;white-space:nowrap}
 .t.bt .pl.key{font-weight:700}
 .dim td{color:#5B676E}
@@ -403,7 +405,7 @@ button.lk.pl{color:#1551B5}
 .lines .s{flex-basis:100%}
 .old{white-space:pre-line}
 /* 列宽按表格自己的宽度分三档，列序不变：
-   1190 以下精简 10 列（齐套并到结论旁，依据并到车牌或方数下，吨和单号看详情）；
+   1190 以下精简 10 列（齐套并到结论旁，依据并到车牌、方数或收货地下，吨和单号看详情）；
    1190～1620 标准 14 列；1620 以上 16 列，账号和目标群拆成独立列。多出来的宽度只给收货地 */
 .only-s{display:none}
 .t.bt .c-account,.t.bt .c-group{display:none}

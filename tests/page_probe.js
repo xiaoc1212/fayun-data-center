@@ -2,9 +2,9 @@
    由 tests/page_check.py 注入；也可以整段粘进浏览器控制台，再执行 pageProbe.layout() 单独看一页。只点筛选框和表格行，不联网、不勾选、不发送。 */
 window.pageProbe = (function () {
   "use strict";
-  // 已定稿停用的旧叫法。敏思达页留到 v5.0 整页重做，不在这里查
+  // 已定稿停用的旧叫法
   var OLD = ["装货识别", "已固定车号", "30 天最多", "最大体积", "暂用开单量", "数量口径", "车牌来源", "含已发的单", "只走了一部分", "装货与在途车牌不同", "请人工发", "需人工发",
-    "未发车(30)", "回查", "扣住", "扣留", "未放行", "归日", "抬头", "兜底", "命中", "槽位", "SQLite", "账本", "IF", "THEN", "切换初始化", "测试守着", "发货基地", "物流状态", "单据状态"];
+    "未发车(30)", "回查", "扣住", "扣留", "未放行", "归日", "抬头", "兜底", "命中", "槽位", "SQLite", "账本", "IF", "THEN", "切换初始化", "测试守着", "发货基地", "物流状态", "单据状态", "联网查询", "装车情况", "发车判定", "已装齐", "部分装车"];
   function all(sel, root) { return [].slice.call((root || document).querySelectorAll(sel)); }
   function shown(el) { return !!el && el.getClientRects().length > 0; }
   function key(el) { return ([].find.call(el.classList, function (c) { return c.indexOf("c-") === 0; }) || "").slice(2); }
@@ -43,6 +43,7 @@ window.pageProbe = (function () {
     return {
       font: getComputedStyle(document.body).fontFamily, width: innerWidth, table: Math.round(document.querySelector(".tbl").getBoundingClientRect().width),
       keys: ths.map(key), names: ths.map(function (t) { return [].filter.call(t.childNodes, function (n) { return n.nodeType === 3; }).map(function (n) { return n.data; }).join(""); }),
+      widths: ths.map(function (t) { return Math.round(t.getBoundingClientRect().width); }),
       left: ths.map(function (t) { return Math.round(t.getBoundingClientRect().left); }), to: Math.round(document.querySelector("th.c-to").getBoundingClientRect().width),
       overflow: document.documentElement.scrollWidth - innerWidth, clipped: clipped(document.querySelector(".tbl")).concat(clipped(document.querySelector(".look")), clipped(document.querySelector(".use"))),
       rowHeight: Math.max.apply(null, main.map(function (t) { return Math.round(t.getBoundingClientRect().height); })), rows: main.length,

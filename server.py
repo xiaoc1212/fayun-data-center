@@ -83,7 +83,7 @@ except Exception as _wb_exc:
     WORKBENCH_API = None
     _WORKBENCH_IMPORT_ERR = str(_wb_exc)
 
-# 康佳 / 新飞：同一平台的两个账号，目前只展示，不发送
+# 敏思达（康佳 / 新飞）：同一平台的两个账号，目前只能预览和导出，不发送
 try:
     import konka_console as KONKA_CONSOLE
     _KONKA_IMPORT_ERR = ""

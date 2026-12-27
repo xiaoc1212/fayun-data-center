@@ -54,7 +54,9 @@ class FakeSite:
         return reply
 
 
-class KonkaCase(unittest.TestCase):
+class Fixture(unittest.TestCase):
+    """两个账号、假接口和独立数据目录。test_konka_board.py 也用它。"""
+
     def setUp(self):
         self.dir = tempfile.mkdtemp(prefix="konka-test-")
         self.addCleanup(shutil.rmtree, self.dir, True)
@@ -75,8 +77,10 @@ class KonkaCase(unittest.TestCase):
     def query(self, start="2030-01-10", end="2030-01-10", keys=("konka", "xinfei")):
         return KC.run_query(start, end, list(keys))
 
+
+class KonkaCase(Fixture):
     def test_accounts_stay_separate(self):
-        """两个账号有同车牌的单也各显示一行，各用各的令牌和站点范围。"""
+        """取数时两个账号各存各的，各用各的令牌和站点范围；同车合并在 test_konka_board.py。"""
         self.login("konka", [transport("K1", "2030-01-09 08:00:00", "2030-01-10 10:00:00")], [waybill("W1", "K1")])
         self.login("xinfei", [transport("X1", "2030-01-10 08:00:00")], [waybill("W2", "X1")], [item("X1", 40)])
         got = self.query()
@@ -191,14 +195,13 @@ class KonkaCase(unittest.TestCase):
         self.assertEqual({t for t, *_ in self.site.calls}, {expected})
         state = KC.read_state()
         self.assertEqual(len(state["rows"]), 2)
-        key = next(r["_key"] for r in state["rows"] if r["_account"] == "xinfei")
-        out = manual_export.export_selection("konka", state, [key], state["revision"], self.dir)
+        # 两张配载单车牌、司机、目的地都一致，是同一车，要一起导出
+        out = manual_export.export_konka(state, {}, [r["_key"] for r in state["rows"]], state["revision"], self.dir)
         wb = load_workbook(out["path"])
-        self.assertEqual(wb.sheetnames, ["按车汇总"])
-        self.assertEqual(wb.active.max_row, 2)
-        self.assertEqual(wb.active["I2"].value, "xinfei")
-        headings = [cell.value for cell in wb.active[1]]
-        self.assertEqual(wb.active.cell(2, headings.index("运单号") + 1).value, "W")
+        self.assertEqual(wb.sheetnames, ["按车汇总", "运单明细"])
+        self.assertEqual((wb["按车汇总"].max_row, wb["运单明细"].max_row), (2, 3))
+        headings = [cell.value for cell in wb["运单明细"][1]]
+        self.assertEqual(wb["运单明细"].cell(3, headings.index("配载单号") + 1).value, "xinfei")
         wb.close()
         self.login("xinfei")
         self.query(keys=["xinfei"])

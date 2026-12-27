@@ -15,6 +15,7 @@ import runtime_env
 import verdicts
 from ledger_db import LedgerCorruptError
 from progress_bus import PROGRESS, JobCancelledError
+import konka_units
 import ledger_migration
 import manual_export
 import policy_catalog
@@ -230,7 +231,7 @@ def unified_accounts(S):
                 "loginUser": login_user if status != "nologin" else "",
                 "loginAccount": lacct or scode or luser,
                 "identityKey": (scode or lacct or luser).lower() if status != "nologin" else "",
-                "scopeText": "独立账号 · 只读展示",
+                "scopeText": "独立账号 · 只读",
                 "status": status,
                 "statusText": status_msg,
                 "badge": badge,
@@ -394,19 +395,6 @@ def _explain_hengan_row(r):
     return reasons
 
 
-def _explain_konka_row(r):
-    reasons = [
-        {"title": "数据来源", "detail": "同创 TMS · %s账号（当前阶段仅只读展示，不发送）" % (r.get("账号") or "-")},
-        {"title": "系统状态", "detail": "%s（建单 %s / 发车 %s）" % (
-            r.get("系统状态") or "-", r.get("建单时间") or "-", r.get("发车时间") or "无")},
-    ]
-    if r.get("换车前车牌"):
-        reasons.append({"title": "换车记录", "detail": "原车牌 %s → 当前 %s" % (r["换车前车牌"], r.get("车牌号") or "-")})
-    if r.get("_note"):
-        reasons.append({"title": "核对提醒", "detail": r["_note"]})
-    return reasons
-
-
 def _annto_message_for_row(S, st, r):
     try:
         units = S.build_manual_send_units(st, [r])
@@ -439,6 +427,18 @@ def _destination_brief_annto(S, st, r, didx=None):
             if lab and lab not in labs:
                 labs.append(lab)
     return " / ".join(labs[:3]) if labs else (_clean(r.get("收货地址"))[:18] or "-")
+
+
+def konka_page_units(S, st):
+    """敏思达的待发计划和发运记录。群名没定之前，只有分群里明确写了敏思达的才显示群名。"""
+    if st.get("empty"):
+        return []
+    named = any(_clean(r.get("platform")) == "konka" for r in S.get_routes())
+
+    def route(name):
+        chat, group, warn = S.route_resolve("konka", name) if named else ("", "", "")
+        return group or konka_units.GROUP_PENDING, bool(chat), warn
+    return konka_units.plans(st) + konka_units.records(st, S.KONKA_CONSOLE.read_confirmed(), route)
 
 
 # ---------------- 总览聚合 ----------------
@@ -592,62 +592,6 @@ def build_overview(S):
                 "heldPending": [],
             })
 
-    # 3) 康佳 / 新飞（只展示、不能发送，统一放进「需核对」或「等待中」）
-    for r in konka_st.get("rows") or []:
-        rk = r.get("_key") or ""
-        cust_names = [c.get("客户") for c in (r.get("客户") or []) if c.get("客户")]
-        addrs = [c.get("地址") for c in (r.get("客户") or []) if c.get("地址")]
-        stage = r.get("_stage") or "confirm"
-        bucket = "review" if stage == "departed" or r.get("_note") else "waiting"
-        tag = "只读展示·待定格式" if stage == "departed" else "待人工确认(无发车时间)"
-        preview_lines = [
-            r.get("发车时间") or r.get("装车时间") or r.get("建单时间") or "-",
-            "%s（%s）" % (r.get("账号") or "", r.get("发货仓库") or ""),
-            r.get("车牌号") or "-",
-            r.get("司机名字") or "-",
-            r.get("电话") or "-",
-            "%g台 / %g方 / %g吨" % (r.get("台数") or 0, r.get("体积") or 0, r.get("重量") or 0),
-            "单号：%s" % (r.get("单号") or "-"),
-        ]
-        for a in addrs:
-            preview_lines.append("地址：" + a)
-        items.append({
-            "id": "konka::" + rk,
-            "platform": "konka",
-            "platformLabel": "康佳/新飞",
-            "accountName": _clean(r.get("账号")),
-            "key": rk,
-            "bucket": bucket,
-            "statusTag": tag,
-            "canSend": False,
-            "defaultChecked": False,
-            "isResend": False,
-            "isHeld": False,
-            "isRepost": False,
-            "isUncertain": False,
-            "plate": _clean(r.get("车牌号")),
-            "inTransitPlate": _clean(r.get("车牌号")),
-            "driver": _clean(r.get("司机名字")),
-            "phone": _clean(r.get("电话")),
-            "site": _clean(r.get("发货仓库")) or _clean(r.get("账号")),
-            "destination": " / ".join(cust_names[:3]) if cust_names else (addrs[0][:18] if addrs else "-"),
-            "qty": r.get("台数") or 0,
-            "volume": r.get("体积") or 0,
-            "gross": r.get("重量") or 0,
-            "time": _clean(r.get("发车时间") or r.get("装车时间") or r.get("建单时间")),
-            "orderNo": _clean(r.get("单号")),
-            "address": "；".join(addrs),
-            "sentAt": "",
-            "savedAt": "",
-            "targetGroup": "未开通发送（第一阶段只读）",
-            "targetChatId": "",
-            "routeWarn": "康佳/新飞当前仅展示，不发送企微群",
-            "messageText": "\n".join(preview_lines),
-            "explain": _explain_konka_row(r),
-            "heldReason": _clean(r.get("_note")),
-            "heldPending": [],
-        })
-
     counts = {
         "ready": sum(1 for x in items if x["bucket"] == "ready"),
         "review": sum(1 for x in items if x["bucket"] == "review"),
@@ -687,7 +631,8 @@ def build_overview(S):
         "counts": counts,
         "items": items,
         "units": {"annto": verdicts.annto_units(S, annto_st, items, corrupt),
-                  "hengan": verdicts.hengan_units(S, hengan_st, items, corrupt)},
+                  "hengan": verdicts.hengan_units(S, hengan_st, items, corrupt),
+                  "konka": konka_page_units(S, konka_st)},
         "now": S.state_now(),
         "platformMeta": {
             "annto": {
@@ -884,7 +829,7 @@ def build_send_preview(S, body, states=None):
             })
 
     if total_msgs == 0:
-        msg = "康佳/新飞当前仅展示、不支持发送" if skipped_konka else "没有匹配到可核对的车辆，请刷新后重选"
+        msg = "敏思达当前只能预览，不支持发送" if skipped_konka else "没有匹配到可核对的车辆，请刷新后重选"
         return 400, {"ok": False, "message": msg}
 
     return 200, {
@@ -1132,7 +1077,8 @@ def export_selected(S, body):
     elif platform == "hengan":
         state = S.HENGAN_CONSOLE.read_state()
     elif platform == "konka":
-        state = S.KONKA_CONSOLE.read_state()
+        return 200, manual_export.export_konka(S.KONKA_CONSOLE.read_state(), S.KONKA_CONSOLE.read_confirmed(), body.get("keys"),
+                                               body.get("revision"), export_dirs(S)[platform])
     else:
         raise ValueError("请选择有效平台")
     return 200, manual_export.export_selection(platform, state, body.get("keys"), body.get("revision"),
@@ -1409,7 +1355,7 @@ def handle_post(S, sub, body):
                         os.remove(S.KONKA_CONSOLE.STATE_PATH)
                 except OSError:
                     pass
-                cleared.append("康佳/新飞")
+                cleared.append("敏思达")
             return 200, {
                 "ok": True,
                 "cleared": cleared,
@@ -1492,7 +1438,7 @@ def handle_post(S, sub, body):
                     with res_lock:
                         results.append(r)
                     nm = "康佳" if kk == "konka" else "新飞"
-                    _emit_acc("康佳/新飞 · %s" % nm, bool(r.get("ok")), r.get("message") or "")
+                    _emit_acc("敏思达 · %s" % nm, bool(r.get("ok")), r.get("message") or "")
 
             runners = {"annto": _run_annto, "hengan": _run_hengan, "konka": _run_konka}
             threads = []

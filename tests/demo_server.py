@@ -141,13 +141,63 @@ def hengan_data():
 
 
 def konka_data():
-    move = {"tranStateCode": "212010", "tranStateName": "在途"}
-    rows = [dict({"number": "YS%03d" % i, "createTime": at(0, "07:%02d" % i), "deliveryCompletionTime": at(0, "09:%02d" % i) if i % 3 else "", "totalNumber": 40,
-                  "totalVolume": 20.5 + i, "totalWeight": 3200, "licensePlate": "皖A9%04d" % i, "driverName": person(i), "deliWarehouseName": "测试仓"}, **move) for i in range(8)]
-    bills = [{"number": "W%03d" % i, "allocateNumber": "YS%03d" % i, "saleCustName": "测试客户%d" % (i % 3), "receiverProvince": "某省", "receiverCity": "甲市",
-              "receiverDistrict": "某区", "receiverDetAddress": "测试路%d号" % i} for i in range(8)]
-    items = [{"allocateNumber": "YS%03d" % i, "saleNumber": 40 if i % 2 else 25, "actualVolume": 18.0, "pickUpTime": at(0, "08:30"), "remark": "新飞冰箱"} for i in range(8)]
-    return rows, bills, items
+    """两个账号各自的运输单、运单、订单行：同车混装、车牌省字写错、正副驾不同、疑似同车、纯新飞、少装、取消行、待发计划。"""
+    out, seq = {"konka": ([], [], []), "xinfei": ([], [], [])}, [100]
+    places = {"太仓": ("江苏省", "苏州市", "太仓市", "测试镇虚构路199号测试物流园A5库"), "柯桥": ("浙江省", "绍兴市", "柯桥区", "测试街道虚构大道18号"),
+              "临潼": ("陕西省", "西安市", "临潼区", "测试街道虚构产业园B1库"), "长安": ("陕西省", "西安市", "长安区", "测试街道虚构三路2号"),
+              "兰州": ("甘肃省", "兰州市", "兰州新区", "测试镇虚构路88号"), "宿豫": ("江苏省", "宿迁市", "宿豫区", "测试路虚构电商园区6号库"), "琅琊": ("安徽省", "滁州市", "琅琊区", "虚构路1号")}
+    goods = {"konka": [("BCD-000", "测试冰箱", .55, 42), ("XPB100-0", "测试洗衣机", .42, 30), ("KFR-35GW/0", "", .17, 11), ("BG200", "200升冷冻箱", .5, 40)], "xinfei": [("XC800", "测试冰箱", 1.05, 78)]}
+
+    def waybill(acc, place, loads, alloc="", created="", state=("212007", "运输中"), at_time="", short=0, cancel=0):
+        seq[0] += 1
+        no, province = "YD2%013d" % seq[0], places[place]
+        total = [0, 0, 0]
+        for i, (kind, qty) in enumerate(loads + ([(0, cancel)] if cancel else [])):
+            code, remark, volume, weight = goods[acc][kind]
+            dead, loaded = cancel and i == len(loads), qty - (short if i == 0 else 0)
+            if not dead:
+                total = [total[0] + qty, total[1] + qty * volume, total[2] + qty * weight]
+            out[acc][2].append({"allocateNumber": alloc, "waybillNoticeNumber": no, "billCode": "FHD%013d" % (seq[0] * 10 + i), "deliveryBillCode": "03%08d" % (seq[0] * 10 + i),
+                                "mateCode": code, "remark": remark, "quantity": qty, "squareQuantity": round(qty * volume, 4), "weight": qty * weight,
+                                "saleNumber": loaded if at_time and not dead else 0, "actualVolume": round(loaded * volume, 4) if at_time and not dead else 0, "pickUpTime": at_time if not dead else "",
+                                "billStateName": "已作废" if dead else "已生成运单", "alloStateName": "已取消" if dead else "已审核", "deliWarehouseName": ("测试一仓", "测试二仓")[i % 2] if acc == "konka" else "测试OEM仓",
+                                "intoCarDate": created})
+        out[acc][1].append({"number": no, "allocateNumber": alloc, "waybillNoticeStateCode": state[0], "waybillNoticeStateName": state[1], "createTime": created or at(4, "10:00"),
+                            "quantity": total[0], "squareQuantity": round(total[1], 4), "weight": total[2], "saleCustName": "测试商城" + place if acc == "konka" else place,
+                            "receiverProvince": province[0], "receiverCity": province[1], "receiverDistrict": province[2], "receiverDetAddress": province[3], "deliveryCity": "滁州市", "deliveryWare": "测试一仓"})
+        return total
+
+    def truck(acc, plate, driver, phone, created, done, stops, state=None, **kw):
+        seq[0] += 1
+        no = "PZ2%012d" % seq[0]
+        state = state or (("212007", "运输中") if done else ("212006", "待提货"))
+        load = kw.pop("load", "") or (done or created)
+        totals = [waybill(acc, place, loads, no, created, state, load, **kw) for place, loads in stops]
+        out[acc][0].append({"number": no, "createTime": created, "deliveryCompletionTime": done, "tranStateCode": state[0], "tranStateName": state[1], "licensePlate": plate, "driverName": driver,
+                            "mobilePhone": phone, "totalNumber": sum(t[0] for t in totals), "totalVolume": round(sum(t[1] for t in totals), 4), "totalWeight": sum(t[2] for t in totals),
+                            "deliWarehouseName": "测试一仓" if acc == "konka" else "测试OEM仓"})
+
+    names, wait = list(places)[:6], ("212006", "待提货")
+    for i in range(9):          # 正常混装：先康佳、隔几分钟新飞，车牌和司机一致
+        d, place = i % 5, names[i % 6]
+        truck("konka", "皖M%05d" % (30010 + i), person(i), "100000001%02d" % i, at(d + 1, "13:%02d" % (10 + i)), at(d, "16:%02d" % (10 + i)),
+              [(place, [(i % 4, 120 + i * 7), ((i + 1) % 4, 60)])] + ([("太仓", [(1, 40)])] if i == 4 else []), state=("212008", "已签收") if i % 4 == 3 else None)
+        truck("xinfei", "皖M%05d" % (30010 + i), person(i), "100000002%02d" % i, at(d + 1, "13:%02d" % (16 + i)), "", [(place, [(0, 20 + i * 4)])])
+    truck("konka", "皖U40055", "测省字", "10000000301", at(2, "10:04"), at(1, "08:33"), [("太仓", [(0, 350), (1, 78)]), ("柯桥", [(0, 280)])], short=100)
+    truck("xinfei", "鲁U40055", "测省字", "10000000302", at(2, "10:06"), "", [("太仓", [(0, 40)])])
+    truck("konka", "鲁B40073", "测正驾", "10000000303", at(2, "13:37"), at(1, "16:18"), [("柯桥", [(0, 300), (2, 172)])], cancel=16)
+    truck("xinfei", "鲁B40073", "测副驾", "10000000304", at(2, "13:43"), "", [("柯桥", [(0, 43)])])
+    truck("konka", "皖M20317", "测近似", "10000000305", at(2, "09:20"), at(1, "10:23"), [("长安", [(0, 90)])])
+    truck("xinfei", "皖M20389", "测错号", "10000000306", at(2, "09:27"), "", [("长安", [(0, 10)])])
+    truck("xinfei", "皖C50652", "测短途", "10000000307", at(1, "09:13"), "", [("琅琊", [(0, 187)])])
+    truck("konka", "苏A60845", "测待提", "10000000308", at(0, "09:11"), "", [("宿豫", [(0, 150), (1, 77)])])
+    truck("xinfei", "苏A60845", "测待提", "10000000309", at(0, "09:13"), "", [("宿豫", [(0, 35)])])
+    truck("konka", "豫G50579", "测单品", "10000000310", at(3, "11:32"), at(2, "08:29"), [("宿豫", [(1, 107)])])
+    for i, place in enumerate(["临潼", "长安", "兰州", "太仓", "柯桥"]):
+        waybill("konka", place, [(0, 60 + i * 9), (1, 30), (2, 25), (3, 12)][: 2 + i % 3], created=at(i + 1, "18:07"), state=("212001", "待配载"), cancel=25 if i == 1 else 0)
+        if i != 4:
+            waybill("xinfei", place, [(0, 95 - i * 10)], created=at(i + 1, "18:08"), state=("212002", "已配载") if i == 2 else ("212001", "待配载"))
+    return out
 
 
 def set_clock(modules, hhmm):
@@ -226,18 +276,19 @@ def build(clock="14:30", empty=False):
     H.load_config()
     H._CALLBACKS.update(send_one=S.hengan_send_one, log=lambda m: None)
 
-    transports, bills, items = konka_data()
+    konka_lists = konka_data()
 
     def konka_post(url, params=None, headers=None, data=None, timeout=None):
         if not url.startswith(KA.SITE):
             block()
         reply = mock.Mock(status_code=200)
-        rows = {KA.API_TRANSPORT: transports, KA.API_WAYBILL: bills, KA.API_ORDER_ITEMS: items}.get(url[len(KA.SITE):], [])
+        rows = konka_lists[headers["Authorization"]][(KA.API_TRANSPORT, KA.API_WAYBILL, KA.API_ORDER_ITEMS).index(url[len(KA.SITE):])]
         reply.json.return_value = {"code": 200, "msg": "ok", "total": len(rows), "rows": rows}
         return reply
     requests.post = konka_post
     KA.PAGE_INTERVAL = 0
-    KA.update_account("konka", status="online", headers={"Authorization": "demo", "tenantId": "1"}, scope={"siteDataPermissionCode": "demo"})
+    for key in konka_lists:
+        KA.update_account(key, status="online", headers={"Authorization": key, "tenantId": "1"}, scope={"siteDataPermissionCode": "demo-" + key})
     S.start_login = block
 
     old = at(1, "18:20")
@@ -251,7 +302,7 @@ def build(clock="14:30", empty=False):
                 S.LEDGER.record_send_attempt("annto", row["_key"], "uncertain", plate=row["车牌号"], group_name="武汉测试")
         S.annotate_rows(state)
         H.run_query(str(TODAY - real_dt.timedelta(days=1)), last, base_keys=None)
-        KC.run_query(last, last, ["konka"])
+        KC.run_query(str(TODAY - real_dt.timedelta(days=6)), last, ["konka", "xinfei"])
     return S
 
 

@@ -16,6 +16,31 @@ XLSX_WIDTHS = {
 }
 
 
+def write_sheets(path, sheets):
+    """按给定的表头写多个 Sheet：[(名称, [(列名, 宽度)], [[值]])]。平台文字一律写成文本，数字保持数字。"""
+    if not HAS_XLSX:
+        raise RuntimeError("缺少 openpyxl 依赖，无法生成 Excel")
+    wb, thin = Workbook(), Side(style="thin", color="D5DFEE")
+    border = Border(left=thin, right=thin, top=thin, bottom=thin)
+    wb.remove(wb.active)
+    for title, columns, rows in sheets:
+        ws = wb.create_sheet(title)
+        ws.append([name for name, _ in columns])
+        for i, (name, width) in enumerate(columns, 1):
+            cell = ws.cell(row=1, column=i)
+            cell.font, cell.fill, cell.border = Font(bold=True, color="1F3864"), PatternFill("solid", fgColor="EAF2FF"), border
+            cell.alignment = Alignment(horizontal="center", vertical="center")
+            ws.column_dimensions[get_column_letter(i)].width = width
+        for row in rows:
+            ws.append(row)
+            for cell in ws[ws.max_row]:
+                if isinstance(cell.value, str):
+                    cell.data_type = "s"
+        ws.freeze_panes = "A2"
+        ws.auto_filter.ref = ws.dimensions
+    wb.save(path)
+
+
 def write_xlsx(path, summary_rows, detail_rows, columns=None, widths=None, manual=None):
     """一个 Excel 工作簿两个 Sheet：按车汇总、按车明细。"""
     if not HAS_XLSX:
@@ -29,8 +54,7 @@ def write_xlsx(path, summary_rows, detail_rows, columns=None, widths=None, manua
     border = Border(left=thin, right=thin, top=thin, bottom=thin)
 
     def fill_sheet(ws, rows):
-        labels = {"cp单号": "运输单号", "服务平台": "发货仓库", "日期": "归属时间"} if manual == "konka" else {}
-        ws.append([labels.get(c, c) for c in cols])
+        ws.append(cols)
         for c in range(1, len(cols) + 1):
             cell = ws.cell(row=1, column=c)
             cell.font = Font(bold=True, color="1F3864")
@@ -62,7 +86,6 @@ def write_xlsx(path, summary_rows, detail_rows, columns=None, widths=None, manua
     ws1 = wb.active
     ws1.title = "按车汇总"
     fill_sheet(ws1, summary_rows)
-    if manual != "konka":
-        ws2 = wb.create_sheet("按车明细")
-        fill_sheet(ws2, detail_rows)
+    ws2 = wb.create_sheet("按车明细")
+    fill_sheet(ws2, detail_rows)
     wb.save(path)

@@ -15,7 +15,7 @@
 
 | 方法与路径 | 用途 | 核心入参 / 出参说明 |
 | :--- | :--- | :--- |
-| `GET /api/v2/overview` | 车辆及群发记录总览、需核对、账本状态、7 账号健康汇总、后台更新提醒 | 返回 `{ok, testMode, version, ledger, accounts[7], accountSummary, wecom, counts{ready,review,waiting,sent}, items[], platformMeta, uncertainAttempts[], units{annto[],hengan[]}, now}`。安得、恒安页面用 `units`，字段见第三节。每条 `item` 自带 `bucket`、`statusTag`、`canSend`、`defaultChecked`、`isResend`、`isHeld`、`isRepost`、`isUncertain`、`targetGroup`、`messageText`、`explain[{title,detail}]` |
+| `GET /api/v2/overview` | 车辆及群发记录总览、需核对、账本状态、7 账号健康汇总、后台更新提醒 | 返回 `{ok, testMode, version, ledger, accounts[7], accountSummary, wecom, counts{ready,review,waiting,sent}, items[], platformMeta, uncertainAttempts[], units{annto[],hengan[],konka[]}, now}`。安得、恒安页面用 `units`，字段见第三节。每条 `item` 自带 `bucket`、`statusTag`、`canSend`、`defaultChecked`、`isResend`、`isHeld`、`isRepost`、`isUncertain`、`targetGroup`、`messageText`、`explain[{title,detail}]` |
 | `GET /api/v2/annto-state` | 读取安得手动查询快照 | 优先使用手动查询，缺失时回退到最近结果，排除仅供自动归档的车辆。另返回 `supportsWorkspace`、`narrow`（按条件取的旧数据，不能预览）、`excelOnlyCount`、`pendingRows`（未发车单） |
 | `GET /api/v2/policy` | 业务规则清单（只读） | 返回 `{ok, rules[{id,page,title,short,scope,why,tests[],params,card}], anntoAccounts[], driverSites[], excelOnlySites[]}`，参数取自程序常量和配置 |
 | `POST /api/v2/driver-plate` | 校准清水司机的固定车牌，立即生效 | 传 `{site, driver, plate}`，写入 `driver_plate_fix.json`。中心、司机不在当前数据里或车牌格式不对时拒绝 |
@@ -65,8 +65,9 @@
   - `GET /api/hengan/state`（返回 `summaryRows`、`compositionRows`、`customerRows`、`errors`、`stats`）
   - `POST /api/hengan/query`（`{start, end, bases: ["shandong","shangyu","wuhu"], force: true}`）
   - `POST /api/hengan/config`（恒安定时配置：`dailyPush.times` 必须正好两个，最晚 `23:54`，否则拒绝。`GET` 的 `config.dailyPush` 带 `latest` 和 `timesWarning`）
-- **康佳 / 新飞（第一阶段只读）**：
-  - `GET /api/konka/state`（返回 `rows[]`、`results[]`、`complete`、`accounts[]`，每行带 `_account: "konka"|"xinfei"`、`_stage: "departed"|"confirm"`、`_note`）
+- **敏思达（康佳 / 新飞，只读）**：
+  - `GET /api/konka/state`（返回 `rows[]`、`results[]`、`complete`、`accounts[]`。`rows` 仍是一个账号一张配载单；合好的车和待发计划在 `overview.units.konka`）
+  - `POST /api/konka/confirm`（`{key, departed: true|false}`，只有新飞的车人工确认或撤销发车。只记在本机，不写敏思达；状态对不上返回 `409`）
   - `POST /api/konka/query`（`{start, end, accounts: ["konka","xinfei"]}`）
 - **旧版对照页**：`GET /legacy`（备份自 v3.79 原页面）
 
@@ -74,18 +75,19 @@
 
 ## 三、`overview.units`：一行一条消息
 
-普通中心一趟一个，芜湖清水一个司机一个，恒安一趟一个。前端只展示，不自己推断能不能发。
+普通中心一趟一个，芜湖清水一个司机一个，恒安一趟一个；敏思达发运记录一车一个，待发计划一个区县一个。前端只展示，不自己推断能不能发。
 
 | 字段 | 含义 |
 | :--- | :--- |
 | `id`、`keys[]`、`pendingKeys[]` | 勾选用的编号；预览、发送、导出要传的车次键；未发车单的键（只能导出） |
-| `page`、`kind` | `normal` / `qingshui` / `hengan`；`car` / `pending` / `truck` / `trip` |
-| `code`、`label`、`reason` | 结论代码、显示文字、原因。代码有 `ready`、`repost`、`held`、`unverified`、`mixed`、`uncertain`、`sent`、`pending`，`stale`（上次获取失败的旧数据）、`corrupt`（发送记录异常），恒安另有 `before14`、`departure`、`wait22`、`expired` |
+| `page`、`kind` | `normal` / `qingshui` / `hengan` / `plan` / `records`；`car` / `pending` / `truck` / `trip` / `mixed`（康佳新飞同车）/ `plan` |
+| `code`、`label`、`reason` | 结论代码、显示文字、原因。代码有 `ready`、`repost`、`held`、`unverified`、`mixed`、`uncertain`、`sent`、`pending`，`stale`（上次获取失败的旧数据）、`corrupt`（发送记录异常），恒安另有 `before14`、`departure`、`wait22`、`expired`；敏思达有 `departed`、`departure`、`confirm`、`unmatched`、`pending`、`stale` |
 | `canSend`、`canExport`、`defaultChecked` | 能不能发、能不能导出、获取后是否默认勾选 |
 | `ack` | 进预览前要人工确认的类型：`early`（未齐套或未核实）、`resend`（重发或含旧单）、空 |
 | `plate`、`plateSource`、`transitPlate`、`fixedPlate` | 写进群消息的车牌、车牌依据、在途车牌、固定车牌。车牌依据：清水是 `拍照识别` / `固定车牌` / `近30天常用` / `最大一单`，普通中心是 `拍照识别` 或 `平台登记` |
 | `readyCount`、`totalCount`、`pendingList[]` | 已发车几张、共几张、差哪几张 |
-| `amount` | 恒安的数量依据：`全部实装` / `部分实装` / `暂用开单` |
+| `amount` | 恒安、敏思达的数量依据：`全部实装` / `部分实装` / `暂用开单` |
 | `lines[]` | 每张单：`cp`、`status`、`ready`、`time`、`qty`、`volume`、`counted`（是否计入合计）、`sentAt` 等 |
 | `checks[]` | 逐条判定：`rule`（对应规则清单的 id）、`state`（`ok` / `no` / `warn`）、`title`、`detail` |
+| `plateDiff`、`driverDiff`、`suspect`、`manualDeparted` | 敏思达：两个账号填的车牌不同、司机不同、疑似同车但没有自动合并、人工确认过发车 |
 | `manual`、`refetch`、`partial` | 恒安：为什么要人工发；过了 14:00 要重新获取；只走了一部分 |

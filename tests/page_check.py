@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""页面检查：用虚构数据打开安得两页和恒安页，在四种屏宽下量列、找截断、对用词。
+"""页面检查：用虚构数据打开安得两页、恒安页和敏思达两页，在四种屏宽下量列、找截断、对用词。
 
 用法：python tests/page_check.py [--shots 目录]
 - 用本机的 Edge 或 Chrome 无界面运行，自带独立临时目录，不碰日常使用的浏览器；
@@ -22,11 +22,13 @@ import websocket
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 WIDTHS = [(1366, 768), (1440, 900), (1920, 1080), (2560, 1440)]
-PAGES = [("安得普通中心", "annto", "normal"), ("芜湖清水", "annto", "qingshui"), ("恒安", "hengan", "")]
+PAGES = [("安得普通中心", "annto", "normal"), ("芜湖清水", "annto", "qingshui"), ("恒安", "hengan", ""), ("敏思达待发计划", "konka", "plan"), ("敏思达发运记录", "konka", "records")]
 OTHERS = ["groups", "tasks", "records", "accounts", "alias", "policy", "bot", "init", "data"]
 SKELETON = ["pick", "code", "time", "status", "whole", "plate", "basis", "driver", "from", "account", "group", "to", "qty", "volume", "gross", "no"]
 WIDE_ONLY, FOLDED = {"account", "group"}, {"whole", "basis", "gross", "no"}
 OWN_NAME = {"basis", "qty", "no"}                 # 只有这三列的名称可以随平台不同
+# 待发计划还没有车：同一套列去掉这几列，时间列写计划日期，其余列的顺序、名称和宽度都不变
+GONE, RENAMED = {"plan": {"plate", "driver", "group"}}, {"plan": {"time": "计划日期"}}
 OPEN_FROM, SIDE_FROM = 1840, 1360
 LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -125,8 +127,8 @@ class Browser:
         shutil.rmtree(self.dir, True)
 
 
-def expected_keys(table):
-    drop = FOLDED | WIDE_ONLY if table < 1190 else WIDE_ONLY if table < 1620 else set()
+def expected_keys(table, tab=""):
+    drop = (FOLDED | WIDE_ONLY if table < 1190 else WIDE_ONLY if table < 1620 else set()) | GONE.get(tab, set())
     return [k for k in SKELETON if k not in drop]
 
 
@@ -157,8 +159,8 @@ def run(browser_path, shots=""):
                     where = "%d %s 详情%s" % (width, name, detail)
                     say = lambda text, where=where: problems.append("%s：%s" % (where, text))
                     visit(view, "document.querySelector('.bt tbody tr')")
-                    if tab == "qingshui":
-                        web.js("document.querySelector('.btabs .qingshui').click()")
+                    if tab:
+                        web.js("document.querySelector('.btabs .%s').click()" % tab)
                     if web.js("!!document.querySelector('.pane')") != (width >= OPEN_FROM):
                         say("详情默认开关不对，窗口 %d 以上才默认打开" % OPEN_FROM)
                     if detail == "关":
@@ -172,7 +174,7 @@ def run(browser_path, shots=""):
                         web.shot(os.path.join(shots, "%d_%s_详情%s.png" % (width, name, detail)))
                     seen.append(dict(m, where=where))
                     heads[name] = m
-                    if m["keys"] != expected_keys(m["table"]):
+                    if m["keys"] != expected_keys(m["table"], tab):
                         say("列或顺序不对：%s" % m["keys"])
                     if m["overflow"] > 0:
                         say("页面横向多出 %d 像素" % m["overflow"])
@@ -202,7 +204,7 @@ def run(browser_path, shots=""):
                     before = m["left"]
                     web.js("document.querySelectorAll('.bt .c-to .el').forEach(function (x) { x.textContent = '很长的收货地址'.repeat(60); })")
                     after = web.js("pageProbe.layout()")
-                    if after["left"] != before or after["overflow"] > 0 or after["rowHeight"] > m["rowHeight"]:
+                    if after["left"] != before or after["overflow"] > 0 or after["rowHeight"] > m["rowHeight"] + 1:      # 行高取整会差 1 像素
                         say("超长地址撑动了表格")
                     # 全部勾上以后使用栏不能横向溢出或截断
                     web.js("document.querySelector('[data-a=pickUnits][data-v=all]').click()")
@@ -213,9 +215,12 @@ def run(browser_path, shots=""):
                         say("勾选后使用栏从 %d 涨到 %d，会把表格顶下去" % (m["useHeight"], picked["useHeight"]))
                     seen[-1]["useHeightPicked"] = picked["useHeight"]
                 first = heads[PAGES[0][0]]
-                for name, m in heads.items():
-                    same = [n for k, n in zip(m["keys"], m["names"]) if k not in OWN_NAME] == [n for k, n in zip(first["keys"], first["names"]) if k not in OWN_NAME]
-                    if m["left"] != first["left"] or not same:
+                for name, _, tab in PAGES:
+                    m, gone, renamed = heads[name], GONE.get(tab, set()), RENAMED.get(tab, {})
+                    want = {k: renamed.get(k, n) for k, n in zip(first["keys"], first["names"]) if k not in OWN_NAME | gone}
+                    same = {k: n for k, n in zip(m["keys"], m["names"]) if k not in OWN_NAME} == want
+                    wide = lambda x: [w for k, w in zip(x["keys"], x["widths"]) if k not in gone | {"to"}]
+                    if (m["left"] != first["left"] if not gone else wide(m) != wide(first)) or not same:
                         problems.append("%d 详情%s：%s 的列名或位置和 %s 不一致" % (width, detail, name, PAGES[0][0]))
         web.size(1440, 900)
         for view in OTHERS:

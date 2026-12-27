@@ -6,6 +6,8 @@
 - 只用于说明，不能从页面关闭或修改。
 """
 import hengan_console as H
+import konka_console as KC
+import konka_units as KU
 
 
 def _names(items):
@@ -99,4 +101,33 @@ def build(S):
              "群消息和 Excel 优先按订单员回填的实装量报数，没回填时先用开单量。", ["test_baseline.Baseline.test_hengan_actual_loaded_volume"]),
         rule("hg-carrier", "hengan", "只看本公司承运", "多取前 %d 天；其他承运商和已取消的单不进来。" % H.LOOKBACK_DAYS, "三个基地",
              "防止混入别家的单。", ["test_baseline.Baseline.test_hengan_gates"], {"lookbackDays": H.LOOKBACK_DAYS}),
+            # ---- 敏思达 · 待发计划 ----
+        rule("kk-plan", "plan", "只列还没排车的",
+             "近 %d 天建单、平台还是待配载或已配载的运单，不受上面日期限制。" % KC.PLAN_LOOKBACK_DAYS, "康佳、新飞",
+             "计划放得久也不会漏；已经派了车的到「发运记录」看。",
+             ["test_konka_board.Plans.test_only_waybills_without_a_truck"], {"lookbackDays": KC.PLAN_LOOKBACK_DAYS}),
+        rule("kk-date", "plan", "计划日期仅供参考", "取平台的计划装车日期，平台固定按建单后 2 天自动填。", "康佳、新飞",
+             "这个日期不是人工排的，先后顺序以调度安排为准。", ["test_konka_board.Plans.test_same_place_is_one_row"]),
+        rule("kk-place", "plan", "同一区县放一行", "康佳和新飞去同一个区县的运单放在一起，点开看各自多少。", "康佳、新飞",
+             "两个品牌同厂出货、同车混装，分开看会算错一车能装多少。", ["test_konka_board.Plans.test_same_place_is_one_row"]),
+        rule("kk-plan-cancel", "plan", "取消的不算，少装的会再出现",
+             "已取消的订单行不计。上一车少装的货，平台另开新单后会重新列在这里。", "康佳、新飞",
+             "少装的货已经在新单里，不能再按原来的开单量重复排车。", ["test_konka_board.Plans.test_cancelled_orders_are_left_out"]),
+        # ---- 敏思达 · 发运记录 ----
+        rule("kk-merge", "records", "康佳、新飞同车算一车",
+             "车牌一致、%d 小时内建单、去同一个地方，就合成一车。车牌省字写错的，后 6 位、司机、目的地都对上也合。" % KU.SAME_PLATE_HOURS, "康佳、新飞",
+             "两个品牌同一个厂出货、装同一辆车，分开算会把一车拆成两条消息。拿不准的不自动合，标「疑似同车」。",
+             ["test_konka_board.Merge.test_one_truck_from_two_accounts", "test_konka_board.Merge.test_wrong_province_character",
+              "test_konka_board.Merge.test_doubtful_matches_are_only_flagged"],
+             {"hours": KU.SAME_PLATE_HOURS, "nearMinutes": KU.NEAR_MINUTES}),
+        rule("kk-depart", "records", "看康佳单发没发车", "康佳单有装车完成时间就算发车，同车的新飞单跟着算。", "康佳、新飞",
+             "出厂时只在康佳账号点发车，新飞账号一直停在待提货。", ["test_konka_board.Merge.test_one_truck_from_two_accounts"]),
+        rule("kk-manual", "records", "只有新飞的车要人工确认", "找不到同车康佳单的，平台看不到发车时间，点开详情确认。", "新飞",
+             "不能拿装车时间当发车时间，装好了不等于走了。", ["test_konka_board.Merge.test_xinfei_only_truck_waits_for_a_person"]),
+        rule("kk-real", "records", "数量依据：先用实装量",
+             "按每个订单行的实际装车量加总；都有装车记录标「全部实装」，有一部分标「部分实装」，都没有标「暂用开单」。", "康佳、新飞",
+             "实装可能比开单少：有一车开单 708 台，其中一行 350 台只装了 192 台，实装 550 台。",
+             ["test_konka_board.Quantity.test_short_loading_uses_what_was_loaded", "test_konka_board.Quantity.test_basis_of_a_mixed_truck"]),
+        rule("kk-cancel", "records", "取消的订单行不算", "已作废、已取消的行还留在平台报表里，合计时去掉。", "康佳、新飞",
+             "不去掉会多算台数和方数。", ["test_konka_board.Quantity.test_cancelled_lines_are_not_counted"]),
     ]

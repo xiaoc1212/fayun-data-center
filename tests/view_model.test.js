@@ -208,10 +208,11 @@ const tests = {
     assert.ok(standard + 110 <= 1213, "1440 窗口减去导航、边距和滚动条剩 1213，标准档固定列共 " + standard);
   },
   "提醒标签和筛选项同一套词，表格里的短原因放得下"() {
-    const u = unit("a", "normal", "可发", "合肥", { hasSent: true, manual: "要人工发的说明", partial: true, fallbackName: true, plate: "鲁B1", transitPlate: "鲁B2" });
+    const u = unit("a", "normal", "可发", "合肥", { hasSent: true, manual: "要人工发的说明", partial: true, fallbackName: true, plate: "鲁B1", transitPlate: "鲁B2",
+      plateDiff: true, driverDiff: true, suspect: true });
     assert.deepStrictEqual(VM.tagsOf(u, true).sort(), Object.values(VM.TAGS).sort());
     assert.deepStrictEqual(VM.tagsOf(unit("b", "normal", "可发", "合肥", { plate: "鲁B1", transitPlate: "鲁B1" }), false), []);
-    for (const code of ["held", "unverified", "mixed", "uncertain", "pending", "repost", "stale", "corrupt", "before14", "departure", "wait22", "expired"]) {
+    for (const code of ["held", "unverified", "mixed", "uncertain", "pending", "repost", "stale", "corrupt", "before14", "departure", "wait22", "expired", "departed", "confirm", "unmatched"]) {
       const text = VM.brief({ code, pendingList: ["X"], reason: "一段很长很长的完整原因" });
       assert.ok(text && text.length <= 7, code + "：" + text);
     }

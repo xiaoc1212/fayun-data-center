@@ -4,21 +4,10 @@ import os
 import tempfile
 from uuid import uuid4
 
-from excel_exporter import DEFAULT_COLUMNS, write_xlsx
+import konka_units
+from excel_exporter import DEFAULT_COLUMNS, write_sheets, write_xlsx
 
-NAMES = {"annto": "安得", "hengan": "恒安", "konka": "康佳新飞"}
-
-
-def konka_row(r):
-    customers = r.get("客户", [])
-    return dict(r, 日期=r.get("发车时间") or r.get("装车时间") or r.get("建单时间"),
-                服务平台=r.get("发货仓库"), 毛重=r.get("重量"), cp单号=r.get("单号"),
-                客户="、".join(c.get("客户", "") for c in customers),
-                收货地址="；".join(c.get("地址", "") for c in customers),
-                运单号="、".join(no for c in customers for no in (c.get("运单号") or [])),
-                品类="、".join(r.get("品类") or []),
-                发车判定="已发车" if r.get("_stage") == "departed" else "待确认",
-                说明=r.get("_note", ""))
+NAMES = {"annto": "安得", "hengan": "恒安", "konka": "敏思达"}
 
 
 def export_excel_only(state, revision, directory):
@@ -38,8 +27,10 @@ def export_selection(platform, state, keys, revision, directory, label=""):
     stamp = state.get("revision") or state.get("exportedAt") or state.get("queriedAt")
     if not stamp or revision != stamp:
         raise ValueError("查询结果已经更新，请刷新后重新选择")
+    if platform == "konka":
+        raise ValueError("敏思达请用 export_konka 导出")
     selected = set(keys)
-    available = list(state.get("rows" if platform == "konka" else "summaryRows", []))
+    available = list(state.get("summaryRows", []))
     if platform == "annto":
         available += state.get("pendingRows", [])      # 还没发车的车只能看和手动导出
     rows = [r for r in available if r.get("_key") in selected]
@@ -48,12 +39,7 @@ def export_selection(platform, state, keys, revision, directory, label=""):
     if any(r.get("_stale") for r in rows):
         raise ValueError("包含查询失败的旧数据，请重新查询或取消勾选")
     columns = list(DEFAULT_COLUMNS)
-    if platform == "konka":
-        rows = [konka_row(r) for r in rows]
-        details = rows
-        columns += ["账号", "系统状态", "发车判定", "发车时间", "装车时间", "建单时间", "运单号", "客户", "品类",
-                    "计划台数", "计划体积", "说明"]
-    elif platform == "hengan":
+    if platform == "hengan":
         details = [d for d in state.get("detailRows", []) if d.get("_tripKey") in selected]
         status = {r["_key"]: r.get("_logiState") for r in rows}
         rows = [dict(r, 物流状态=status[r["_key"]]) for r in rows]
@@ -71,6 +57,22 @@ def export_selection(platform, state, keys, revision, directory, label=""):
         if any(r.get("_pendingOnly") for r in rows):
             columns.append("建单时间")                 # 未发车的单没有确认时间
 
+    path, filename = save(platform, label, directory, lambda tmp: write_xlsx(tmp, rows, details, columns=columns, manual=platform))
+    return {"ok": True, "path": path, "count": len(rows), "fileName": filename}
+
+
+def export_konka(state, confirmed, keys, revision, directory):
+    """敏思达：待发计划导出排车表，发运记录按合好的车导出。勾选以行为单位，同车和同目的地不能拆开。"""
+    if revision != (state.get("revision") or state.get("queriedAt")) or not revision:
+        raise ValueError("获取结果已经更新，请刷新后重新选择")
+    chosen = konka_units.pick(konka_units.plans(state) + konka_units.records(state, confirmed), keys)
+    plan = chosen[0]["page"] == "plan"
+    sheets = konka_units.plan_sheets(chosen, state) if plan else konka_units.record_sheets(chosen)
+    path, filename = save("konka", "排车表" if plan else "发运记录", directory, lambda tmp: write_sheets(tmp, sheets))
+    return {"ok": True, "path": path, "count": len(sheets[0][2]), "fileName": filename}
+
+
+def save(platform, label, directory, write):
     os.makedirs(directory, exist_ok=True)
     filename = "%s_手动导出_%s_%s.xlsx" % (
         NAMES[platform] + ("_" + label if label else ""), datetime.datetime.now().strftime("%Y%m%d_%H%M%S"), uuid4().hex[:8])
@@ -78,9 +80,9 @@ def export_selection(platform, state, keys, revision, directory, label=""):
     fd, tmp = tempfile.mkstemp(dir=directory, suffix=".tmp")
     os.close(fd)
     try:
-        write_xlsx(tmp, rows, details, columns=columns, manual=platform)
+        write(tmp)
         os.replace(tmp, path)
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
-    return {"ok": True, "path": path, "count": len(rows), "fileName": filename}
+    return path, filename

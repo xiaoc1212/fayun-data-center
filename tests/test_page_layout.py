@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""三张主表和筛选区的页面检查，规则见 docs/交接报告.md 第四节铁律 1～4、8。需要本机有 Edge 或 Chrome。"""
+"""五张主表和筛选区的页面检查，规则见 docs/交接报告.md 第四节铁律 1～4、8。需要本机有 Edge 或 Chrome。"""
 import unittest
 
 import sandbox  # noqa: F401

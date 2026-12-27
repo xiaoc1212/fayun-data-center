@@ -1,5 +1,5 @@
-/* 安得、恒安两页共用的骨架：① 获取数据、本页规则、② 筛选查看、③ 使用、表格与右侧详情。
-   表格的列、顺序和宽度只有一套（VM.COLS），各页只填每列写什么（page_annto.js / page_hengan.js），业务结论全部来自后端的 units。 */
+/* 安得、恒安、敏思达共用的骨架：① 获取数据、本页规则、② 筛选查看、③ 使用、表格与右侧详情。
+   表格的列、顺序和宽度只有一套（VM.COLS），各页只填每列写什么（page_*.js），业务结论全部来自后端的 units。 */
 window.Board = function (C) {
   "use strict";
   var S = C.S, VM = window.VM, esc = C.esc, num = C.num, specs = {};
@@ -34,7 +34,7 @@ window.Board = function (C) {
   // ---------- 数据 ----------
   function units(p) { return (S.ov && S.ov.units && S.ov.units[p]) || []; }
   function find(id) {
-    return units(id.indexOf("hengan::") === 0 ? "hengan" : "annto").find(function (u) { return u.id === id; });
+    return units({ hengan: "hengan", konka: "konka" }[id.split("::")[0]] || "annto").find(function (u) { return u.id === id; });
   }
   function pageUnits(p, tab) { return units(p).filter(function (u) { return u.page === tab; }); }
   function visible(p, tab) {
@@ -48,7 +48,7 @@ window.Board = function (C) {
   }
   function bag(p) {
     var s = stateOf(p);
-    return VM.bag(units(p), S.sel, shown(p), S.moved, s.only && specs[p].tabs.length > 1 ? s.tab : "");
+    return VM.bag(units(p), S.sel, shown(p), S.moved, (s.only || specs[p].apart) && specs[p].tabs.length > 1 ? s.tab : "");
   }
   function selectDefaults(p) {
     var map = shown(p);
@@ -76,15 +76,15 @@ window.Board = function (C) {
   function two(top, sub) { return "<div>" + top + "</div>" + (sub ? '<div class="s">' + sub + "</div>" : ""); }
   var TAG_CLS = {};
   TAG_CLS[VM.TAGS.old] = "red"; TAG_CLS[VM.TAGS.edited] = ""; TAG_CLS[VM.TAGS.nomatch] = "warn";
-  TAG_CLS[VM.TAGS.manual] = TAG_CLS[VM.TAGS.partial] = TAG_CLS[VM.TAGS.transit] = "warn";
+  TAG_CLS[VM.TAGS.manual] = TAG_CLS[VM.TAGS.partial] = TAG_CLS[VM.TAGS.transit] = TAG_CLS[VM.TAGS.plateDiff] = TAG_CLS[VM.TAGS.driverDiff] = TAG_CLS[VM.TAGS.suspect] = "warn";
   function tags(u) { return VM.tagsOf(u, !!S.drafts[u.id]); }
 
-  /* 主表。o.name 给依据、单位、单号三列起名，o.cap 改表头小字，o.rule 把本页规则的编号标到列头上；
+  /* 主表。o.name 给依据、单位、单号三列起名，o.hide 去掉这一页用不上的列（只有待发计划用），o.cap 改表头小字，o.rule 把本页规则的编号标到列头上；
      o.cells(u) 填主行，o.sub(行, u) 填展开的明细，键名都是 VM.COLS 的 key，所以明细和主行一定对齐。 */
   function table(rows, o) {
-    var fold = foldOf(S.view), body = VM.COLS.slice(1);
+    var fold = foldOf(S.view), cols = VM.COLS.filter(function (c) { return (o.hide || []).indexOf(c.key) < 0; }), body = cols.slice(1);
     var cls = function (c) { return "c-" + c.key + (c.num ? " n" : ""); };
-    var head = VM.COLS.map(function (c) {
+    var head = cols.map(function (c) {
       var cap = o.cap[c.key] == null ? c.cap : o.cap[c.key], no = o.rule[c.key];
       return '<th scope="col" class="' + (c.key === "pick" ? "pickcell " : "") + cls(c) + (c.own ? " own" : "") + '"' + (c.width ? ' style="--w:' + c.width + 'px"' : "") + ">"
         + (c.key === "pick" ? pageBox(rows) : (no ? '<em title="对应上面规则 ' + no + '">' + no + "</em>" : "") + esc(o.name[c.key] || c.name) + (cap ? "<small>" + esc(cap) + "</small>" : "")) + "</th>";
@@ -101,7 +101,7 @@ window.Board = function (C) {
       x.status = u.statuses.map(function (z) { return "<div>" + C.docBadge(VM.statusText(z)) + "</div>"; }).join("");
       x.whole = count;
       x.from = two(el(u.site || "未知"), '<span class="el only-m" title="' + esc([u.account, group].filter(Boolean).join(" · ")) + '">' + mini(u.account, "acc") + esc(group) + "</span>");
-      x.account = esc(u.account || u.site || "-");      // 恒安一个基地就是一个账号
+      if (x.account == null) x.account = esc(u.account || u.site || "-");      // 恒安一个基地就是一个账号
       x.group = el(group || "-");
       x.no = u.orderNos.slice(0, u.orderNos.length > 2 ? 1 : 2).map(function (z) { return '<div class="nw">' + esc(z) + "</div>"; }).join("")
         + (u.orderNos.length > 2 ? '<div class="s">另 ' + (u.orderNos.length - 1) + " 张</div>" : "");
@@ -198,20 +198,20 @@ window.Board = function (C) {
       return (many ? t.name + " " : "") + "<b>" + b.pages[t.key] + "</b> " + t.unit;
     });
     var busy = S.busy.query || S.busy.exporting, targets = n ? b.usable : list.filter(function (u) { return u.canExport; });
-    var h = '<section class="band use" id="useBar"><div class="row"><h2>③ 使用</h2><span class="picked">' + (n ? "已选 " + parts.join(" + ") + " → <b>" + b.send.length + "</b> 条消息" : "还没有勾选")
-      + '</span><button class="sb" data-a="pickUnits" data-v="ready">选可发</button><button class="sb" data-a="pickUnits" data-v="all">全选当前</button>'
+    var h = '<section class="band use" id="useBar"><div class="row"><h2>③ 使用</h2><span class="picked">' + (n ? "已选 " + parts.join(" + ") + (spec.noSend ? "" : " → <b>" + b.send.length + "</b> 条消息") : "还没有勾选")
+      + '</span>' + (spec.noSend ? "" : '<button class="sb" data-a="pickUnits" data-v="ready">选可发</button>') + '<button class="sb" data-a="pickUnits" data-v="all">全选当前</button>'
       + '<button class="sb" data-a="pickUnits" data-v="none"' + (Object.keys(S.sel).length ? "" : " disabled") + ">全部取消</button>"
-      + (many ? '<label class="ck s"><input type="checkbox" data-c="only"' + (s.only ? " checked" : "") + ">仅操作当前分页</label>" : "")
+      + (many && !spec.apart ? '<label class="ck s"><input type="checkbox" data-c="only"' + (s.only ? " checked" : "") + ">仅操作当前分页</label>" : "")
       + foldBtn(s) + (s.shut && WIDE.matches && list.length ? '<button class="sb" data-a="showPane">显示详情</button>' : "")
       + '<span class="grow"></span>' + totals(spec, s, list, n) + (S.lastExport[p] ? '<button class="lk" data-a="file" data-v="' + esc(S.lastExport[p]) + '">打开刚导出的</button>' : "")
       + '<button class="b2 big" data-a="exportUnits"' + (!targets.length || busy ? " disabled" : "") + ">" + (S.busy.exporting ? "导出中…"
-        : "导出 Excel · " + (n ? "已选 " + n : "当前 " + targets.length)) + "</button>"
-      + '<button class="b3 big" data-a="previewUnits"' + (!b.send.length || busy || S.busy.preview ? " disabled" : "") + ">群发预览 · " + b.send.length + " 条</button></div>";
+        : esc(spec.exportName ? spec.exportName(s.tab) : "导出 Excel") + " · " + (n ? "已选 " + n : "当前 " + targets.length)) + "</button>"
+      + '<button class="b3 big" data-a="previewUnits"' + (spec.noSend ? ' title="' + esc(spec.noSend) + '"' : "") + (!b.send.length || busy || S.busy.preview ? " disabled" : "") + ">群发预览 · " + b.send.length + " 条</button></div>";
     var notes = [];
     if (b.hidden.length) notes.push("另有 <b>" + b.hidden.length + "</b> " + unitWord + "已勾但被筛掉，不会导出或发群"
       + '<button class="sb" data-a="dropHidden">取消这 ' + b.hidden.length + " " + unitWord + "勾选</button>");
     if (b.elsewhere.length) notes.push("另一个分页勾了 <b>" + b.elsewhere.length + "</b> " + unitWord + "，这次不带上");
-    if (b.blocked.length) {
+    if (b.blocked.length && !spec.noSend) {
       var wait = b.blocked.filter(function (u) { return u.canSend; }).length, never = b.blocked.length - wait;
       notes.push([wait ? "<b>" + wait + "</b> " + unitWord + "要先点开详情确认，才能进群发预览" : "", never ? "<b>" + never + "</b> " + unitWord + "现在不能发，只能导出" : ""].filter(Boolean).join("；"));
     }
@@ -219,8 +219,9 @@ window.Board = function (C) {
   }
 
   // ---------- 右侧详情 ----------
-  function actions(u) {
+  function actions(u, spec) {
     var b = function (a, label, cls) { return '<button class="b ' + (cls || "") + '" data-a="' + a + '" data-v="' + esc(u.id) + '">' + label + "</button>"; };
+    if (spec.act) return spec.act(u, b);
     if (S.moved[u.id]) return ["已人工确认，会进入群发预览，发送前还会再核对一次。", b("unconfirm", "撤销确认")];
     if (u.code === "uncertain") return ["上次发送时企业微信没有回应。请先到群里看有没有收到。", b("unitGot", "群里有，记为已发") + b("unitNotGot", "群里没有，允许重发")];
     if (u.code === "held") return ["当前未齐套：" + esc((u.pendingList || []).join("、") || u.reason) + "。", b("confirmUnit", "我已核对，提前发这一车", "danger")];
@@ -235,7 +236,7 @@ window.Board = function (C) {
   function pane(spec, list) {
     var u = list.find(function (x) { return x.id === S.open; });
     if (!u) return "";
-    var act = actions(u), draft = S.drafts[u.id], lost = S.lost[u.id], lock = !u.canSend;
+    var act = actions(u, spec), draft = S.drafts[u.id], lost = S.lost[u.id], lock = !u.canSend;
     var h = '<aside class="pane" data-scr="pane ' + esc(u.id) + '" aria-label="车辆详情"><div class="ph"><span class="pt">' + esc(spec.paneTitle(u)) + "</span>" + tag(u)
       + '<span class="grow"></span><button class="sb" data-a="closePane" aria-label="关闭详情">关闭</button></div><div class="s">' + esc(spec.paneSub(u)) + "</div>";
     if (act) h += '<div class="act ' + (S.moved[u.id] || u.hasSent ? "red" : "") + '"><span>' + act[0] + "</span>" + (act[1] ? '<div class="row">' + act[1] + "</div>" : "") + "</div>";
@@ -247,7 +248,7 @@ window.Board = function (C) {
         + (draft ? "" : " hidden") + '>恢复原文</button><span class="grow"></span><span class="s' + (u.group.bound ? "" : " warn-t") + '">发到：' + esc(u.group.name) + (u.group.bound ? "" : "（未绑定）") + "</span></div>";
       if (lost != null) h += '<div class="act"><span>数据更新后原文变了，之前手改的内容没有套用。</span><details open><summary>看之前改的内容</summary><div class="old">' + esc(lost)
         + '</div></details><div class="row"><button class="b" data-a="reuseDraft" data-v="' + esc(u.id) + '">核对过，继续用它</button><button class="b" data-a="dropLost" data-v="' + esc(u.id) + '">不用了</button></div></div>';
-    } else h += '<p class="s">还没发车，发车后才有群消息。</p>';
+    } else if (u.kind !== "plan") h += '<p class="s">还没发车，发车后才有群消息。</p>';
     h += '<div class="h3">逐条判定</div><ul class="checks">' + u.checks.map(function (c) {
       return '<li class="' + c.state + '"><i aria-hidden="true">' + { ok: "✓", no: "✕", warn: "!" }[c.state] + "</i><b>" + esc(c.title) + "</b><span>" + esc(c.detail) + "</span></li>";
     }).join("") + "</ul>";
@@ -267,8 +268,8 @@ window.Board = function (C) {
     if (spec.tabs.length > 1) h += '<div class="btabs" role="tablist">' + spec.tabs.map(function (t) {
       var us = pageUnits(p, t.key), count = function (code) { return us.filter(function (u) { return u.code === code; }).length; }, again = count("repost"), on = us.filter(function (u) { return S.sel[u.id]; }).length;
       return '<button role="tab" class="' + t.key + '" data-a="boardTab" data-v="' + t.key + '" aria-selected="' + (t.key === s.tab) + '">' + t.name
-        + "<small>" + us.length + " " + t.unit + " · 可发 " + count("ready") + (again ? " · 待补发 " + again : "") + (on ? " · 已勾 " + on : "") + "</small></button>";
-    }).join("") + '<span class="s">取一次数，两边各用各的规则，勾选合并计算</span></div>';
+        + "<small>" + (spec.tabNote ? esc(spec.tabNote(t.key, us)) : us.length + " " + t.unit + " · 可发 " + count("ready") + (again ? " · 待补发 " + again : "")) + (on ? " · 已勾 " + on : "") + "</small></button>";
+    }).join("") + '<span class="s">取一次数，两边各用各的规则，' + (spec.apart || "勾选合并计算") + '</span></div>';
     h += rulesBand(spec, s) + filterBand(spec, s) + useBar(spec, s, list);
     var pg = C.paginate(p + s.tab, list);
     var ids = pg.rows.map(function (u) { return u.id; });
@@ -276,7 +277,7 @@ window.Board = function (C) {
     if (next !== S.open) { S.open = next; S.auto = !!next; }
     var opened = !!S.open && list.some(function (u) { return u.id === S.open; });
     h += '<div class="work' + (opened ? " has" : "") + '"><section class="tbl">';
-    if (!list.length) h += '<p class="blank">' + (data.empty ? "选好日期和" + spec.sourceWord + "，点「" + esc(spec.fetchLabel(sources(p))) + "」开始。" : all.length ? "没有符合筛选条件的车。" : "这个范围没有车。") + "</p>";
+    if (!list.length) h += '<p class="blank">' + (data.empty ? "选好日期和" + spec.sourceWord + "，点「" + esc(spec.fetchLabel(sources(p))) + "」开始。" : all.length ? "没有符合筛选条件的" + (s.tab === "plan" ? "计划。" : "车。") : s.tab === "plan" ? "没有还没排车的计划。" : "这个范围没有车。") + "</p>";
     else h += table(pg.rows, spec.columns(s.tab)) + C.pagerHtml(p + s.tab, pg);
     return h + "</section>" + pane(spec, list) + "</div></div>";
   }

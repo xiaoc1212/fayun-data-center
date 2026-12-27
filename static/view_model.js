@@ -6,9 +6,10 @@
   "use strict";
 
   /* ==================== 统一列模型 ====================
-     安得普通中心、芜湖清水、恒安（以及以后的敏思达）共用这一套列：顺序、宽度、位置都在这里定，各页只填内容。
+     安得普通中心、芜湖清水、恒安、敏思达共用这一套列：顺序、宽度、位置都在这里定，各页只填内容。
      宽度按微软雅黑下的最长内容定：11 位手机号、8 位新能源车牌、19 位 CP 单号、4 个字的平台状态都放得下。
      cap 是表头下的小字；空名称由各页给出（依据、单位、单号）。收货地宽度为 0，吃掉剩余宽度，长地址一律省略号。
+     敏思达的待发计划还没有车，用同一套列去掉车牌、司机和目标群，时间列写计划日期，宽度不变。
      账号和目标群平时写在「发货地」第二行，表格够宽时才拆成独立列（见 workbench.css 的三档列宽）。 */
   var COLS = [
     { key: "pick", name: "", width: 34 },
@@ -29,10 +30,11 @@
     { key: "no", name: "", width: 162 }
   ];
   // 提醒标签：筛选项和表格里的标签都从这里取，保证一字不差
-  var TAGS = { edited: "消息已手改", old: "含已发旧单", partial: "部分发车", manual: "要人工发", transit: "在途车牌不同", nomatch: "未匹配仓库" };
+  var TAGS = { edited: "消息已手改", old: "含已发旧单", partial: "部分发车", manual: "要人工发", transit: "在途车牌不同", nomatch: "未匹配仓库",
+    plateDiff: "车牌录入不同", driverDiff: "司机录入不同", suspect: "疑似同车" };
   function tagsOf(u, edited) {
     return [u.hasSent && TAGS.old, u.manual && TAGS.manual, u.partial && TAGS.partial, transitDiffers(u) && TAGS.transit,
-      u.fallbackName && TAGS.nomatch, edited && TAGS.edited].filter(Boolean);
+      u.fallbackName && TAGS.nomatch, u.plateDiff && TAGS.plateDiff, u.driverDiff && TAGS.driverDiff, u.suspect && TAGS.suspect, edited && TAGS.edited].filter(Boolean);
   }
   function transitDiffers(u) { return !!(u.transitPlate && u.plate && u.transitPlate !== u.plate); }
   function statusText(x) { return x === "30" ? "未发车" : x; }
@@ -43,9 +45,10 @@
       case "ready": return "";
       case "held": return n ? "还差 " + n + " 张" : "还有单没发车";
       case "sent": return u.reason;
+      case "departed": return u.manualDeparted ? "人工确认" : "只可预览";
       case "before14": return u.refetch ? "请重新获取" : "到点后再看";
       default: return { unverified: "等下一轮再查", mixed: "先核对再发", repost: "发后改过车牌", uncertain: "去群里核对", stale: "请重新获取",
-        corrupt: "记录读不出来", pending: "只可导出", departure: "还没离场", wait22: "无司机未发车", expired: "无司机未发车" }[u.code] || u.reason || "";
+        corrupt: "记录读不出来", pending: "只可导出", confirm: "要人工确认", unmatched: "请重新获取", departure: "还没离场", wait22: "无司机未发车", expired: "无司机未发车" }[u.code] || u.reason || "";
     }
   }
 
@@ -143,7 +146,7 @@
   function unfolded(u, fold) {
     if (fold.one && fold.one[u.id] != null) return fold.one[u.id];
     if (fold.all != null) return fold.all;
-    return ["ready", "sent", "repost"].indexOf(u.code) < 0;
+    return ["ready", "sent", "repost", "departed"].indexOf(u.code) < 0;
   }
 
   // 重新获取后：原文没变就保留手改，原文变了就收起来提示重新核对，不直接套用
