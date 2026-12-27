@@ -33,7 +33,7 @@
     init: { step: 0, plats: { annto: true, hengan: true }, n: 0, snap: "", msg: "" },
     imp: null, bundle: "", cmdOut: "",
 
-    jobs: {}, jobOrder: [], sseMap: {}, progOpen: true, progTimer: null,
+    jobs: {}, jobOrder: [], sseMap: {}, progOpen: false, progTimer: null, progHide: null,
     toast: null, pending: false, busy: {}, login: {}, pollTimer: null
   };
 
@@ -87,6 +87,8 @@
 
   function say(msg, bad) {
     S.toast = msg ? { msg: msg, bad: !!bad } : null;
+    clearTimeout(S.toastHide);
+    if (msg && !bad) S.toastHide = setTimeout(function () { say(""); }, 6000);   // 报错要人点掉，普通提示自己消失
     drawToast();
   }
   function drawToast() {
@@ -125,14 +127,30 @@
       clearInterval(S.progTimer); S.progTimer = null;
     }
   }
+  // 进度条浮在底部：按它的实际高度给页面留白，正在看的翻页栏被挡住时顺势上移
+  function reserveDock(box) {
+    var root = document.documentElement, dock = box.firstElementChild, h = dock ? dock.offsetHeight + 14 : 0;
+    if (h === S.dockH) return;
+    var bar = document.querySelector(".pager"), r = bar && bar.getBoundingClientRect(), seen = r && r.bottom <= innerHeight - (S.dockH || 0) + 1 && r.top >= 0;
+    S.dockH = h;
+    root.style.setProperty("--dock", h + "px");
+    if (seen && r.bottom > innerHeight - h) scrollBy(0, r.bottom - innerHeight + h + 8);
+  }
   function drawProgress() {
     var box = $("progress");
     if (!box) return;
+    drawDock(box);
+    reserveDock(box);
+  }
+  function drawDock(box) {
     var list = S.jobOrder.map(function (id) { return S.jobs[id]; }).filter(Boolean);
     if (!list.length) { box.innerHTML = ""; ensureProgTimer(); return; }
     var running = list.filter(function (j) { return j.status === "running"; });
     var anyFail = list.some(function (j) { return j.status === "failed"; });
     var anyCancel = list.some(function (j) { return j.status === "cancelled"; });
+    // 顺利完成的进度条过几秒自己消失；失败、中止或正在看日志时留着
+    clearTimeout(S.progHide);
+    if (!running.length && !anyFail && !anyCancel && !S.progOpen) S.progHide = setTimeout(closeAllFinishedJobs, 6000);
     var statusCls = running.length ? "" : anyFail ? " failed" : anyCancel ? " cancelled" : " done";
     var avgPct = Math.round(list.reduce(function (a, j) { return a + Number(j.pct || 0); }, 0) / list.length);
     var maxElapsed = list.reduce(function (m, j) {
@@ -149,7 +167,7 @@
       (j.logs || []).forEach(function (l) { allLogs.push({ ts: l.ts, msg: l.msg }); });
     });
     var canCancel = running.some(function (j) { return j.cancellable; });
-    var html = '<section class="prog-dock' + statusCls + '"><div class="prog-track"><div class="prog-fill" style="width:' + Math.max(3, Math.min(100, avgPct)) + '%"></div></div>'
+    var html = '<section class="prog-dock' + statusCls + (S.progOpen ? " open" : "") + '"><div class="prog-track"><div class="prog-fill" style="width:' + Math.max(3, Math.min(100, avgPct)) + '%"></div></div>'
       + '<div class="prog-hd"><div class="prog-title"><span class="prog-dot"></span><b>' + esc(titleTxt) + '</b><span class="ps">' + esc(headJob.step || "") + "</span></div>"
       + '<div class="row"><span style="font-size:12px;color:#A9BDC9;font-variant-numeric:tabular-nums">' + avgPct + "% · " + maxElapsed.toFixed(1) + "s</span>"
       + '<button class="lk" data-a="progToggle">' + (S.progOpen ? "收起日志" : "展开日志（" + allLogs.length + " 条）") + "</button>"
@@ -439,6 +457,12 @@
   }
 
   // ==================== 画页面 ====================
+  // 绿色「使用」栏会随提示和窗口宽度变高，提示条、右侧详情和 ↑↓ 切车都要避开它
+  function measureBar() {
+    var bar = $("useBar"), root = document.documentElement.style;
+    if (bar) root.setProperty("--use", bar.offsetHeight + "px"); else root.removeProperty("--use");
+  }
+  window.addEventListener("resize", measureBar);
   function render() {
     drawChrome();
     var page = $("page"), el = document.activeElement, keep = null;
@@ -452,6 +476,7 @@
       page.querySelectorAll('.query-panel input, .query-panel select, .query-panel button:not([data-a="cancelJobs"])')
         .forEach(function (control) { control.disabled = true; });
     }
+    measureBar();
     scr.forEach(function (p) {
       var x = page.querySelector('[data-scr="' + p[0] + '"]');
       if (x) { x.scrollLeft = p[1]; x.scrollTop = p[2]; }
@@ -464,7 +489,7 @@
     if (keep.s != null) try { to.setSelectionRange(keep.s, keep.e); } catch (e) { /* 日期框没有光标 */ }
   }
   function go(v) {
-    if (v !== "confirm" && !(S.view === "confirm" && S.cf.source === v)) { S.open = ""; if (S.view === "konka") resetLocal(); }
+    if (v !== "confirm" && !(S.view === "confirm" && S.cf.source === v)) { S.open = ""; if (B.has(v)) B.stateOf(v).shut = false; if (S.view === "konka") resetLocal(); }
     S.view = v;
     if (SOURCES[v]) try { localStorage.setItem("console.platform", v); } catch (e) {}
     if (v !== "confirm") { S.cf = null; try { history.replaceState(null, "", "#" + v); } catch (e) { /* 地址栏改不了没关系 */ } }
@@ -1083,7 +1108,7 @@
     if (chk.error) { say(chk.error, true); return; }
     if (v === "konka") resetLocal();
     closeAllFinishedJobs();
-    S.busy.query = 1; S.progOpen = true; render();
+    S.busy.query = 1; render();
     var one = {
       annto: function () {
         var jobId = makeJobId("annto"), keys = v === "init" ? [] : B.sources("annto"), all = B.stateOf("annto");
@@ -1125,7 +1150,6 @@
         + (cancelled.length ? "已中止：" + cancelled.map(function (x) { return PLAT[x[0]]; }).join("、") + "。" : "")
         + bad.map(function (x) { return PLAT[x[0]] + "没查到：" + (x[1].message || "原因不明").split("\n")[0]; }).join("；");
       say(msg || "查询结束。", bad.length > 0);
-      if (!bad.length && !cancelled.length) { S.progOpen = false; drawProgress(); }   // 成功了就收起日志，不挡表格
       return refresh(good.length && v !== "init" && S.view === v ? v : "");
     });
   }
@@ -1268,7 +1292,7 @@
       var jobId = makeJobId("accounts");
       b.jobId = jobId;
       closeAllFinishedJobs();
-      S.busy.check = 1; S.progOpen = true; render();
+      S.busy.check = 1; render();
       attachSSE(jobId, b.platform ? "检测账号登录状态…" : "并发检测 7 个账号登录状态（同站串行）…", "accounts");
       api("/api/v2/accounts/check", b).then(function (d) {
         delete S.busy.check;

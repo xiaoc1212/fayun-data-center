@@ -80,6 +80,12 @@
   function rowClick(hit) {
     return hit.pickCell || hit.control || String(hit.selection || "").trim() ? "" : "open";
   }
+  // 右侧该显示哪一辆：并排放得下时默认带出本页第一辆；手动关掉后不再自动打开；窄屏详情会盖住表格，只在点击后打开
+  function autoOpen(ids, open, opt) {
+    if (!opt.wide) return opt.auto ? "" : open;
+    if (opt.shut) return "";
+    return ids.indexOf(open) >= 0 ? open : ids[0] || "";
+  }
   function step(ids, current, by) {
     var i = ids.indexOf(current);
     return i < 0 ? ids[0] || "" : ids[Math.max(0, Math.min(ids.length - 1, i + by))];
@@ -106,5 +112,5 @@
   function sum(units, key) { return units.reduce(function (a, u) { return a + Number(u[key] || 0); }, 0); }
 
   return { words: words, filter: filter, facets: facets, toggle: toggle, ready: ready, bag: bag, exportKeys: exportKeys,
-    rowClick: rowClick, step: step, unfolded: unfolded, reconcileDrafts: reconcileDrafts, sum: sum };
+    rowClick: rowClick, autoOpen: autoOpen, step: step, unfolded: unfolded, reconcileDrafts: reconcileDrafts, sum: sum };
 });

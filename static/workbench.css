@@ -108,9 +108,10 @@ button.pl{padding:0;border:0;background:none;text-align:left}
 button.lk.pl{color:#1551B5}
 
 /* ---------- 底部独立悬浮日志抽屉（脱离文档流，绝不顶跳页面） ---------- */
-#progress{position:fixed;left:196px;right:24px;bottom:14px;z-index:40;pointer-events:none}
+#progress{position:fixed;left:calc(var(--nav) + 16px);right:16px;bottom:10px;z-index:40;pointer-events:none}
 #progress:empty{display:none}
-.prog-dock{pointer-events:auto;border:1px solid #2C3E4A;border-radius:10px;background:#1A262E;color:#EDF2F4;overflow:hidden;box-shadow:0 10px 30px rgba(15,23,30,.28)}
+.prog-dock{pointer-events:auto;max-width:760px;border:1px solid #2C3E4A;border-radius:10px;background:#1A262E;color:#EDF2F4;overflow:hidden;box-shadow:0 10px 30px rgba(15,23,30,.28)}
+.prog-dock.open{max-width:1200px}
 .prog-dock.done{border-color:#1F6E4E}
 .prog-dock.cancelled{border-color:#B5621E}
 .prog-dock.failed{border-color:#B82A2A}
@@ -137,10 +138,6 @@ button.lk.pl{color:#1551B5}
 .prog-log{height:152px;overflow-y:auto;padding:8px 14px 10px;border-top:1px solid #2A3C48;background:#111A20;color:#D4E2EA;font:12px/1.6 Consolas,Menlo,'Courier New',monospace}
 .prog-log div{white-space:pre-wrap;word-break:break-all}
 .prog-log .ts{color:#7799AD;margin-right:8px}
-@media (max-width:820px){
-  #progress{left:12px;right:12px;bottom:10px}
-}
-
 /* ---------- 表格分页栏 ---------- */
 .pager{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;padding:9px 14px;border-top:1px solid #E6EAEC;background:#FAFBFB;font-size:13px}
 .pager .in{min-height:30px;padding:0 8px;font-size:13px}
@@ -149,7 +146,7 @@ button.lk.pl{color:#1551B5}
 
 /* ---------- 提示条 ---------- */
 .toast{position:sticky;top:12px;z-index:20;display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 14px;border-radius:6px;background:#1A2227;color:#fff}
-#toast{position:sticky;top:12px;z-index:20}
+#toast{position:sticky;top:calc(var(--use,4px) + 8px);z-index:20}
 .toast.err{background:#A3211A}
 .toast button{border:0;background:none;color:#fff;padding:4px 8px}
 .toast :focus-visible{outline-color:#fff}
@@ -207,12 +204,15 @@ button.lk.pl{color:#1551B5}
 .ask p{margin:8px 0 18px;white-space:pre-line}
 
 /* 统一平台页 */
-.nav{width:180px;padding:16px 10px;background:#132b42}
+:root{--nav:180px}
+.nav{width:var(--nav);padding:16px 10px;background:#132b42}
 .nv.site{display:flex;align-items:flex-start;flex-direction:column;gap:4px;padding:12px;font-size:15px}
 .nv.site small{display:block;font:12px/1.6 system-ui;color:#c2d2df}
 .nv.site[aria-current=page] small{color:#e2eeff}
 .nv.site .pill{margin:0}
-.main{background:#f1f4f8;padding:12px 16px 72px}
+.main{background:#f1f4f8;padding:12px 16px calc(var(--dock,0px) + 24px)}
+/* 超宽屏不把内容无限拉开 */
+#page,#banners,#toast{width:100%;max-width:1960px;margin-inline:auto}
 .query-panel>.bar{border-bottom:0;gap:12px}
 .query-panel .row{gap:8px 12px}
 .query-panel .in[type=date]{padding:0 6px}
@@ -284,13 +284,13 @@ button.lk.pl{color:#1551B5}
 .rules.slim{gap:12px;padding:4px 12px;color:#5E5438;font-size:12px}
 .rules .rh{display:flex;align-items:center;justify-content:space-between;margin-bottom:4px}
 .rules .rh .sb,.rules.slim .sb{min-height:24px}
-.rules .rb{display:grid;grid-template-columns:repeat(auto-fit,minmax(205px,1fr));gap:4px 18px}
-.rule{font-size:12px;line-height:1.5}
+.rules .rb{display:flex;flex-wrap:wrap;gap:4px 18px}
+.rule{flex:1 1 205px;font-size:12px;line-height:1.5}
 .rule b{margin-right:6px}
 .rule em{display:inline-grid;place-items:center;width:16px;height:16px;margin-right:5px;border-radius:50%;background:var(--k);color:#fff;font-size:11px;font-style:normal}
 .rule i{color:#7A6A3C;font-style:normal}
 .rules .lk{padding:0;color:var(--k);font-size:12px;font-weight:600;text-decoration:underline}
-.tl{grid-column:1/-1;display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.tl{flex:1 0 100%;display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
 .tl>div{padding:5px 10px;border:1px solid #E6DCC4;border-radius:6px;background:#fff;font-size:12px;line-height:1.5}
 .tl>div>b{display:block;font-size:13px}
 .tl small{margin-left:8px;padding:0 6px;border-radius:4px;background:var(--k);color:#fff;font-size:11px}
@@ -298,10 +298,11 @@ button.lk.pl{color:#1551B5}
 
 /* ② 筛选：灰底，选项全部平铺 */
 .look{background:#F5F7F8}
-.look #bq{width:250px}
-.fg{display:flex;flex-wrap:wrap;gap:4px 18px;margin-top:4px}
-.g{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
-.g>.lbl{margin-right:2px}
+.look #bq{width:300px;max-width:100%}
+.fg{display:grid;gap:4px;margin-top:6px}
+.g{display:grid;grid-template-columns:68px minmax(0,1fr);align-items:start}
+.g .lbl{line-height:26px;color:#2F3C44}
+.opts{display:flex;flex-wrap:wrap;gap:4px}
 .chip{display:inline-flex;align-items:center;gap:5px;min-height:26px;padding:0 8px;border:1px solid #CFD6DA;border-radius:5px;background:#fff;font-size:12px;white-space:nowrap;cursor:pointer}
 .chip input{width:13px!important;height:13px!important}
 .chip i{color:#6A767D;font-style:normal;font-variant-numeric:tabular-nums}
@@ -318,13 +319,13 @@ button.lk.pl{color:#1551B5}
 
 /* 表格和详情 */
 .work{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;align-items:start}
-.tbl{min-width:0;border:1px solid #DDE2E5;border-radius:8px;background:#fff}
+.tbl{container-type:inline-size;min-width:0;border:1px solid #DDE2E5;border-radius:8px;background:#fff}
 .tools{padding:5px 10px}
 .t.bt{table-layout:fixed;font-size:13px}
 .t.bt th{padding:6px;border-top:1px solid #E3E9EF}
 .t.bt td{padding:6px;line-height:1.4}
 .t.bt .s{line-height:1.4}
-.t.bt tbody tr{cursor:pointer;scroll-margin-top:var(--use,58px)}
+.t.bt tbody tr{cursor:pointer;scroll-margin:var(--use,58px) 0 calc(var(--dock,0px) + 8px)}
 .t.bt tbody tr.on td{background:var(--kl)}
 .t.bt tbody tr.open td{background:var(--kl);border-top:1px solid var(--k);border-bottom:1px solid var(--k)}
 .t.bt tbody tr.cp.open td{border-top:0;border-bottom-color:#E6EAEC}
@@ -348,9 +349,7 @@ button.lk.pl{color:#1551B5}
 .part td:first-child{box-shadow:inset 4px 0 0 #C98A3C}
 .pane{min-width:0;border:1px solid var(--kb);border-top:3px solid var(--k);border-radius:8px;background:#fff}
 .pane>*{flex:none}
-.pane:not(.idle){display:flex;flex-direction:column;gap:8px;padding:10px 12px}
-.pane.idle{padding:48px 16px;border-style:dashed;border-top-width:1px;text-align:center;color:#46525A}
-.pane.idle .s{margin-top:8px}
+.pane{display:flex;flex-direction:column;gap:8px;padding:10px 12px}
 .ph{display:flex;align-items:center;gap:8px}
 .pt{font-size:17px;font-weight:700}
 .act{display:flex;flex-direction:column;gap:8px;padding:8px 10px;border:1px solid #E2B48C;border-radius:6px;background:#FDF3E8;color:#6B2F00}
@@ -373,28 +372,54 @@ button.lk.pl{color:#1551B5}
 .lines li{display:flex;flex-wrap:wrap;align-items:center;gap:2px 8px}
 .lines .s{flex-basis:100%}
 .old{white-space:pre-line}
-@media(min-width:1360px){
-  .work{grid-template-columns:minmax(0,1fr) 300px}
-  .pane{position:sticky;top:calc(var(--use,56px) + 4px);max-height:calc(100vh - var(--use,56px) - 16px);overflow-y:auto}
+/* 表格够宽时地址列也给定宽度，多出来的由各列按比例分，不会全堆在地址列后面 */
+@container (min-width:1000px){.t.bt col.auto{width:300px}}
+/* 分栏断点 1240 与 board.js 的 WIDE 一致。没有打开详情时表格占满 */
+@media(min-width:1240px){
+  .work.has{grid-template-columns:minmax(0,1fr) clamp(300px,28%,560px)}
+  .pane{position:sticky;top:calc(var(--use,56px) + 4px);max-height:calc(100vh - var(--use,56px) - var(--dock,0px) - 16px);overflow-y:auto}
 }
-@media(min-width:1430px){.work{grid-template-columns:minmax(0,1fr) 340px}}
-@media(min-width:1700px){.work{grid-template-columns:minmax(0,1fr) 420px}}
-/* 窄屏放不下两栏：详情浮在右侧，不加遮罩，左边表格照常能点 */
-@media(max-width:1359px){
-  .pane{display:none!important}
-  .work.has .pane{display:flex!important;position:fixed;right:12px;top:64px;bottom:12px;z-index:14;width:min(340px,calc(100vw - 24px));overflow-y:auto;box-shadow:-6px 6px 24px rgba(16,45,73,.22)}
+/* 再窄就放不下两栏：点行后详情浮在右侧，不加遮罩，左边表格照常能点 */
+@media(max-width:1239px){
+  .work.has .pane{position:fixed;right:12px;top:64px;bottom:calc(var(--dock,0px) + 12px);z-index:14;width:min(340px,calc(100vw - 24px));overflow-y:auto;box-shadow:-6px 6px 24px rgba(16,45,73,.22)}
 }
-@media(min-width:821px) and (max-width:1250px){
-  .nv.site{font-size:14px}
+/* 中小屏和放大显示：导航收窄，把宽度让给表格 */
+@media(min-width:821px) and (max-width:1399px){
+  :root{--nav:84px}
+  .nav{padding:12px 6px}
+  .nav .brand{padding:0 4px 8px;font-size:13px;line-height:1.4;text-align:center}
+  .nav .sec{margin:4px 6px 0;padding:0;height:1px;overflow:hidden;border:0;border-top:1px solid #3A505B}
+  .nav .hr{margin:6px}
+  .nv{justify-content:center;padding:0 2px;font-size:14px;text-align:center}
+  .nv.site{align-items:center;justify-content:center;gap:2px;padding:8px 2px;font-size:15px}
+  .nv.site small{display:none}
+  .nv.site .pill{padding:0 5px;font-size:11px}
+  .mode{padding:8px 4px;font-size:11px;text-align:center}
+  .main{padding-left:12px;padding-right:12px}
+  .fetch h2 small{display:none}
+}
+/* 竖屏平板再窄也不挤掉列：只在表格框内左右滑，整页不横向滚动 */
+@media(max-width:860px){
+  .tbl{overflow-x:auto}
+  .t.bt{min-width:800px}
+}
+/* 屏幕矮时压缩间距，多露几行 */
+@media(max-height:820px){
+  .main{padding-top:8px}
+  .bd{gap:6px}
+  .band{padding:5px 12px}
+  .chip{min-height:23px}
+  .g .lbl{line-height:23px}
 }
 @media (max-width:820px){
+  :root{--nav:0px}
   .app{flex-direction:column}
   .nav{width:100%;height:auto;position:static;flex-flow:row wrap;padding:12px}
   .nav .brand{width:100%;padding:0 6px 6px}
   .nav .sec,.nav .hr{display:none}
   .nv{width:auto;min-height:40px;font-size:15px}
   .mode{margin:4px 0 0;width:100%}
-  .main{padding:14px 12px 86px}
+  .main{padding:14px 12px calc(var(--dock,0px) + 24px)}
   .nv.site{font-size:13px;padding:6px 8px}
   .nv.site small{font-size:11px}
   .in{max-width:100%}

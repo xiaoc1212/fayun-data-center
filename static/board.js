@@ -5,6 +5,10 @@ window.Board = function (C) {
   var S = C.S, VM = window.VM, esc = C.esc, num = C.num, specs = {};
   var EMPTY = { fold: {} };
 
+  // 宽到能并排放表格和详情；与 workbench.css 里的分栏断点一致
+  var WIDE = window.matchMedia("(min-width:1240px)");
+  WIDE.addEventListener("change", function () { if (has(S.view)) C.render(); });
+
   function store(key, value) {
     try {
       if (value === undefined) return JSON.parse(localStorage.getItem(key));
@@ -81,7 +85,7 @@ window.Board = function (C) {
   function table(cols, body, opt) {
     opt = opt || {};
     return '<table class="t bt ' + (opt.cls || "") + '"><colgroup>' + cols.map(function (c) {
-      return "<col" + (c[1] ? ' style="width:' + c[1] + 'px"' : "") + ">";
+      return c[1] ? '<col style="width:' + c[1] + 'px">' : '<col class="auto">';
     }).join("") + "</colgroup><thead><tr>" + cols.map(function (c, i) {
       return '<th scope="col"' + (c[2] ? ' class="n"' : i === 0 ? ' class="pickcell"' : "") + ">" + c[0] + "</th>";
     }).join("") + "</tr></thead><tbody>" + body + "</tbody></table>";
@@ -116,7 +120,7 @@ window.Board = function (C) {
           + esc(x.when) + "</span>" + (x.scope ? '<span class="scope">' + x.scope + "</span>" : "") + "</div>";
       }).join("") + "</div>";
     if (bad) h += '<div class="warn-t">' + esc(bad) + "</div>";
-    else if (S.dirty[p]) h += '<div class="warn-t">条件已修改，下面还是上次的结果。点「' + esc(spec.fetchLabel(keys)) + "」更新。</div>";
+    else if (S.dirty[p] && !busy) h += '<div class="warn-t">条件已修改，下面还是上次的结果。点「' + esc(spec.fetchLabel(keys)) + "」更新。</div>";
     if (S[p] && S[p].narrow) h += '<div class="warn-t">这批数据是旧版按条件取的，整车可能缺单。请重新获取，之后才能预览。</div>';
     return h + "</section>" + C.gapStrip(p);
   }
@@ -144,10 +148,10 @@ window.Board = function (C) {
       + '<input id="bq" class="in" type="search" data-f="bq" aria-label="在结果中搜索" placeholder="' + esc(spec.searchHint) + '" value="' + esc(s.q[tab] || "")
       + '" title="可以一次粘贴多个单号"><button class="sb" data-a="clearPick">清除筛选</button></div><div class="fg">'
       + groups.map(function (g) {
-        return '<div class="g" role="group" aria-label="' + esc(g.label) + '"><span class="lbl">' + esc(g.label) + "</span>" + g.options.map(function (o) {
+        return '<div class="g" role="group" aria-label="' + esc(g.label) + '"><span class="lbl">' + esc(g.label) + '</span><div class="opts">' + g.options.map(function (o) {
           return '<label class="chip' + (o.on ? " on" : "") + (o.count || o.on ? "" : " zero") + '"><input type="checkbox" data-c="facet" data-g="' + esc(g.key)
             + '" data-v="' + esc(o.value) + '"' + (o.on ? " checked" : "") + ">" + esc(o.value) + "<i>" + o.count + "</i></label>";
-        }).join("") + "</div>";
+        }).join("") + "</div></div>";
       }).join("") + "</div></section>";
   }
 
@@ -194,9 +198,9 @@ window.Board = function (C) {
   }
   function pane(spec, list) {
     var u = list.find(function (x) { return x.id === S.open; });
-    if (!u) return '<aside class="pane idle" aria-label="车辆详情"><p>点表格任意一行，<br>这里显示群消息和判定依据。</p><p class="s">↑ ↓ 切换上一辆、下一辆，Esc 关闭</p></aside>';
+    if (!u) return "";
     var act = actions(u), draft = S.drafts[u.id], lost = S.lost[u.id], lock = !u.canSend;
-    var h = '<aside class="pane" data-scr="pane" aria-label="车辆详情"><div class="ph"><span class="pt">' + esc(spec.paneTitle(u)) + "</span>" + tag(u)
+    var h = '<aside class="pane" data-scr="pane ' + esc(u.id) + '" aria-label="车辆详情"><div class="ph"><span class="pt">' + esc(spec.paneTitle(u)) + "</span>" + tag(u)
       + '<span class="grow"></span><button class="sb" data-a="closePane" aria-label="关闭详情">关闭</button></div><div class="s">' + esc(spec.paneSub(u)) + "</div>";
     if (act) h += '<div class="act ' + (S.moved[u.id] || u.hasSent ? "red" : "") + '"><span>' + act[0] + "</span>" + (act[1] ? '<div class="row">' + act[1] + "</div>" : "") + "</div>";
     if (spec.paneTop) h += spec.paneTop(u);
@@ -223,11 +227,6 @@ window.Board = function (C) {
   function render(p) {
     var spec = specs[p], s = stateOf(p), data = S[p];
     if (!data) return C.wait();
-    // 绿色栏会随提示变高，右侧详情和 ↑↓ 切车要避开它
-    requestAnimationFrame(function () {
-      var bar = document.getElementById("useBar");
-      if (bar) bar.parentNode.style.setProperty("--use", bar.offsetHeight + "px");
-    });
     var list = visible(p, s.tab), all = pageUnits(p, s.tab), view = currentView(spec, s), views = spec.views[s.tab] || [];
     var h = '<div class="bd ' + s.tab + '"><header class="head"><div class="ttl"><h1>' + esc(spec.title) + '</h1><span class="s">' + esc(C.whenText(C.metaOf(p))) + "</span></div>"
       + '<div class="row"><a class="sb" href="' + spec.url + '" target="_blank" rel="noopener noreferrer">打开平台网站 ↗</a><button class="sb" data-a="dir" data-v="'
@@ -239,40 +238,47 @@ window.Board = function (C) {
         + "<small>" + us.length + " " + t.unit + " · 可发 " + ok + (on ? " · 已勾 " + on : "") + "</small></button>";
     }).join("") + '<span class="s">取一次数，两边各用各的规则，勾选合并计算</span></div>';
     h += rulesBand(spec, s) + filterBand(spec, s) + useBar(spec, s, list);
+    var pg = C.paginate(p + s.tab + view, spec.flat && spec.flat[view] ? spec.flat[view](list) : list);
+    var ids = pg.rows.map(function (x) { return (x.unit || x).id; }).filter(Boolean);
+    var next = VM.autoOpen(ids.length ? ids : list.map(function (u) { return u.id; }), S.open, { shut: s.shut, wide: WIDE.matches, auto: S.auto });
+    if (next !== S.open) { S.open = next; S.auto = !!next; }
+    var opened = !!S.open && list.some(function (u) { return u.id === S.open; });
     var tools = (views.length > 1 ? C.vseg("boardView", views, view) : "") + (spec.tools ? spec.tools(s, view) : "")
       + '<span class="grow"></span><span class="s">' + (list.length === all.length ? "共 " : "筛出 ") + "<b>" + list.length + "</b> " + spec.tabs.find(function (t) { return t.key === s.tab; }).unit
-      + (list.length === all.length ? "" : " / 共 " + all.length) + "　" + num(VM.sum(list, "qty"), 0) + (p === "hengan" ? " 件" : " 台") + "　" + num(VM.sum(list, "volume"), 4) + " 方　" + num(VM.sum(list, "gross"), 3) + " 吨</span>";
-    h += '<div class="work' + (S.open && list.some(function (u) { return u.id === S.open; }) ? " has" : "") + '"><section class="tbl"><div class="row tools">' + tools + "</div>";
+      + (list.length === all.length ? "" : " / 共 " + all.length) + "　" + num(VM.sum(list, "qty"), 0) + (p === "hengan" ? " 件" : " 台") + "　" + num(VM.sum(list, "volume"), 4) + " 方　" + num(VM.sum(list, "gross"), 3) + " 吨</span>"
+      + (s.shut && WIDE.matches && list.length ? '<button class="sb" data-a="showPane">显示详情</button>' : "");
+    h += '<div class="work' + (opened ? " has" : "") + '"><section class="tbl"><div class="row tools">' + tools + "</div>";
     if (!list.length) h += '<p class="blank">' + (data.empty ? "选好日期和" + spec.sourceWord + "，点「" + esc(spec.fetchLabel(sources(p))) + "」开始。" : all.length ? "没有符合筛选条件的车。" : "这个范围没有车。") + "</p>";
-    else {
-      var pg = C.paginate(p + s.tab + view, spec.flat && spec.flat[view] ? spec.flat[view](list) : list);
-      h += spec.table(s.tab, view, pg.rows, list) + C.pagerHtml(p + s.tab + view, pg);
-    }
+    else h += spec.table(s.tab, view, pg.rows, list) + C.pagerHtml(p + s.tab + view, pg);
     return h + "</section>" + pane(spec, list) + "</div></div>";
   }
 
   // ---------- 操作 ----------
   function open(id) {
+    S.auto = false;
     if (S.open === id) return;
     S.open = id;
+    stateOf(S.view).shut = false;
     C.render();
   }
   function move(by) {
     var p = S.view, spec = specs[p], s = stateOf(p), view = currentView(spec, s), list = visible(p, s.tab);
     var ids = list.map(function (u) { return u.id; }), next = VM.step(ids, S.open, by);
     if (!next || next === S.open) return;
-    S.open = next;
-    if (!(spec.flat && spec.flat[view]) && S.pageSize) S.pg[p + s.tab + view] = Math.floor(ids.indexOf(next) / S.pageSize) + 1;
+    S.open = next; S.auto = false;
+    var rows = spec.flat && spec.flat[view] ? spec.flat[view](list) : list, at = rows.findIndex(function (x) { return (x.unit || x).id === next; });
+    if (at >= 0 && S.pageSize) S.pg[p + s.tab + view] = Math.floor(at / S.pageSize) + 1;
     C.render();
     var tr = [].find.call(document.querySelectorAll("tr[data-row]"), function (x) { return x.getAttribute("data-row") === next; });
     if (tr) tr.scrollIntoView({ block: "nearest" });
   }
   var A = {
-    boardTab: function (v) { var s = stateOf(S.view); if (s.tab !== v) { s.tab = v; S.open = ""; C.render(); } },
+    boardTab: function (v) { var s = stateOf(S.view); if (s.tab !== v) { s.tab = v; s.shut = false; S.open = ""; C.render(); } },
     boardView: function (v) { var s = stateOf(S.view); s.view[s.tab] = v; C.render(); },
     rulesFold: function (v) { var s = stateOf(v); s.rules = !s.rules; store("console.rules." + v, s.rules); C.render(); },
     ruleSee: function (v) {
       var x = JSON.parse(v), s = stateOf(S.view), pick = {};
+      if (s.tab !== x[0]) s.shut = false;
       s.tab = x[0]; pick[x[1]] = x[2]; s.pick[s.tab] = pick; s.q[s.tab] = "";
       C.resetPages(); C.render();
     },
@@ -287,7 +293,8 @@ window.Board = function (C) {
       bag(S.view).hidden.forEach(function (u) { delete S.sel[u.id]; delete S.moved[u.id]; });
       C.render();
     },
-    closePane: function () { S.open = ""; C.render(); },
+    closePane: function () { S.open = ""; stateOf(S.view).shut = true; C.render(); },
+    showPane: function () { stateOf(S.view).shut = false; C.render(); },
     confirmUnit: function (id) { var u = find(id); S.moved[id] = u.ack; S.sel[id] = true; C.render(); },
     unconfirm: function (id) { delete S.moved[id]; delete S.sel[id]; C.render(); },
     undoDraft: function (id) { delete S.drafts[id]; C.render(); },
@@ -365,6 +372,7 @@ window.Board = function (C) {
     Object.keys(S.drafts).forEach(function (id) { if (known[id]) { mine[id] = S.drafts[id]; delete S.drafts[id]; } });
     got = VM.reconcileDrafts(mine, units(p));
     Object.assign(S.drafts, got.keep); Object.assign(S.lost, got.lost);
+    if (specs[p]) stateOf(p).shut = false;      // 新取的数据重新带出第一辆的详情
     if (specs[p]) stateOf(p).fold = Object.assign({}, EMPTY.fold, { one: {}, all: stateOf(p).fold.all });
   }
 

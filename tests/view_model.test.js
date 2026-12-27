@@ -62,6 +62,13 @@ const tests = {
     assert.deepStrictEqual([VM.step(["a", "b"], "a", 1), VM.step(["a", "b"], "b", 1), VM.step(["a", "b"], "a", -1), VM.step([], "", 1)],
       ["b", "b", "a", ""]);
   },
+  "右侧默认带出本页第一辆，手动关掉和窄屏时不自动打开"() {
+    const ids = ["a", "b"], wide = { wide: true };
+    assert.deepStrictEqual([VM.autoOpen(ids, "", wide), VM.autoOpen(ids, "b", wide), VM.autoOpen(ids, "别页的车", wide), VM.autoOpen([], "", wide)],
+      ["a", "b", "a", ""]);
+    assert.strictEqual(VM.autoOpen(ids, "b", { wide: true, shut: true }), "");
+    assert.deepStrictEqual([VM.autoOpen(ids, "", {}), VM.autoOpen(ids, "b", {}), VM.autoOpen(ids, "a", { auto: true })], ["", "b", ""]);
+  },
   "异常车默认展开子行，单独点过的优先"() {
     const ok = { id: "x", code: "ready" }, bad = { id: "y", code: "held" };
     assert.deepStrictEqual([VM.unfolded(ok, {}), VM.unfolded(bad, {}), VM.unfolded(ok, { all: true }), VM.unfolded(bad, { all: false })],
