@@ -179,13 +179,16 @@ def _open_browser(acc, fresh=False):
     os.makedirs(profile, exist_ok=True)
     subprocess.Popen([exe, "--user-data-dir=" + profile, "--remote-debugging-port=%d" % port,
                       "--remote-allow-origins=*", "--no-first-run", "--no-default-browser-check",
-                      "--disable-background-mode", "--disable-features=msEdgeStartupBoost,Translate",
+                      "--disable-extensions", "--disable-sync", "--disable-component-update",
+                      "--disable-default-apps", "--disable-background-networking",
+                      "--disable-background-mode", "--disable-features=msEdgeStartupBoost,Translate,OptimizationHints",
+                      "--proxy-bypass-list=*.annto.com;*.annto.com.cn;*.midea.com;*.midea.com.cn;*.hengan.com;*.hengan.com.cn;*.konka.com;*.konka.com.cn;localhost;127.0.0.1",
                       "--window-size=1280,900", LOGIN_URL],
                      stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    for _ in range(90):
+    for _ in range(150):
         if HA.chrome_alive(port):
             return port
-        time.sleep(0.25)
+        time.sleep(0.15)
     raise KonkaError("浏览器窗口没有启动成功")
 
 
@@ -495,14 +498,14 @@ def _login_worker(key, log, fresh=False):
                 return
             url = _site_page(port)
             if not url:
-                time.sleep(1)
+                time.sleep(0.5)
                 continue
             cdp = None
             try:
                 cdp = EventCDP(url)
                 session = wait_for_session(cdp, deadline, stuck, port=port, current_ws=url)
             except Exception:
-                time.sleep(1)   # 页面跳转时通道会断开，重新连接
+                time.sleep(0.5)   # 页面跳转时通道会断开，重新连接
             finally:
                 if cdp:
                     cdp.close()

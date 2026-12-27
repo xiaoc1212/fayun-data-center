@@ -192,6 +192,46 @@ class DisplayName(unittest.TestCase):
         self.assertEqual(main["duplicateOf"], "")
         self.assertEqual(zhilian["duplicateOf"], "")
 
+    def test_login_browser_launch_args_bypass_proxy_and_slim_cold_start(self):
+        import os
+        import tempfile
+        import hengan_accounts as HA
+        import konka_accounts as KA
+        seen = []
+
+        def fake_popen(args, **kw):
+            seen.append(list(args))
+            return mock.Mock()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(AC.subprocess, "Popen", side_effect=fake_popen), \
+                    mock.patch.object(AC, "find_chrome", return_value="msedge.exe"), \
+                    mock.patch.object(AC, "_cdp_alive", side_effect=[False, True]), \
+                    mock.patch.object(AC.time, "sleep"):
+                self.assertTrue(AC.ensure_cdp_browser(os.path.join(tmp, "prof-a"), port=9331, wait=2))
+            with mock.patch.object(HA.subprocess, "Popen", side_effect=fake_popen), \
+                    mock.patch.object(HA, "find_chrome", return_value="msedge.exe"), \
+                    mock.patch.object(HA, "chrome_alive", return_value=True), \
+                    mock.patch.object(HA.time, "sleep"):
+                self.assertTrue(HA.launch_chrome(os.path.join(tmp, "prof-h"), 9336, HA.DISPATCH_URL))
+            with mock.patch.object(KA.subprocess, "Popen", side_effect=fake_popen), \
+                    mock.patch.object(KA, "_find_browser", return_value="msedge.exe"), \
+                    mock.patch.object(KA, "PROFILES_DIR", tmp), \
+                    mock.patch.object(KA.HA, "chrome_alive", side_effect=[False, True]), \
+                    mock.patch.object(KA.HA, "pick_free_port", return_value=9341), \
+                    mock.patch.object(KA.time, "sleep"):
+                self.assertEqual(KA._open_browser({"key": "konka", "port": 9341}), 9341)
+
+        self.assertEqual(len(seen), 3)
+        for args in seen:
+            self.assertIn("--disable-extensions", args)
+            self.assertIn("--disable-sync", args)
+            self.assertIn("--disable-component-update", args)
+            bypass = [x for x in args if x.startswith("--proxy-bypass-list=")]
+            self.assertTrue(bypass, args)
+            for domain in ("*.annto.com", "*.hengan.com", "*.konka.com", "127.0.0.1"):
+                self.assertIn(domain, bypass[0])
+
 
 if __name__ == "__main__":
     unittest.main()

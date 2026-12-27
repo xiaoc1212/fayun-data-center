@@ -305,7 +305,7 @@ def start_login(key, log_fn=lambda m: None, timeout=600, fresh=False):
                         _LOGIN[k] = {"state": "ok", "message": "登录成功（%s）" % who}
                         log_fn("hengan login %s: ok %s" % (k, r.get("msg")))
                         return
-                time.sleep(2.0)
+                time.sleep(0.8)
             _LOGIN[k] = {"state": "failed", "message": "等待登录超时（10 分钟），请重新点击登录"}
             log_fn("hengan login %s: timeout" % k)
         except Exception as exc:
@@ -472,9 +472,13 @@ def launch_chrome(profile_dir, port, url, headless=False):
         "--no-default-browser-check",
         "--disable-sync",
         "--disable-extensions",
+        "--disable-component-update",
+        "--disable-default-apps",
+        "--disable-background-networking",
         "--disable-popup-blocking",
         "--disable-background-mode",
         "--disable-features=msEdgeStartupBoost,Translate,OptimizationHints",
+        "--proxy-bypass-list=*.annto.com;*.annto.com.cn;*.midea.com;*.midea.com.cn;*.hengan.com;*.hengan.com.cn;*.konka.com;*.konka.com.cn;localhost;127.0.0.1",
         "--window-size=1280,960",
     ]
     if headless:
@@ -482,10 +486,10 @@ def launch_chrome(profile_dir, port, url, headless=False):
     args.append(url)
     log("launch chrome port=%d profile=%s headless=%s" % (port, profile_dir, headless))
     subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    for _ in range(90):
+    for _ in range(150):
         if chrome_alive(port):
             return True
-        time.sleep(0.25)
+        time.sleep(0.15)
     raise RuntimeError("Chrome 启动超时（端口 %d 未就绪）" % port)
 
 

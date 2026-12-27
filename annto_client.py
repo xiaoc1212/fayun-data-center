@@ -613,9 +613,17 @@ def refresh_cookies_via_ego(client, timeout=150):
 
 # ---------------- 独立 Chrome 窗口（专用配置目录）读取 Cookie：用于第二个账号，互不干扰主账号 ----------------
 
+DOMESTIC_PROXY_BYPASS = (
+    "*.annto.com;*.annto.com.cn;*.midea.com;*.midea.com.cn;"
+    "*.hengan.com;*.hengan.com.cn;*.konka.com;*.konka.com.cn;localhost;127.0.0.1"
+)
+
 CDP_SKIP_ARGS = [
     "--no-first-run", "--no-default-browser-check", "--remote-allow-origins=*",
-    "--disable-background-mode", "--disable-features=msEdgeStartupBoost,Translate",
+    "--disable-extensions", "--disable-sync", "--disable-component-update",
+    "--disable-default-apps", "--disable-background-networking",
+    "--disable-background-mode", "--disable-features=msEdgeStartupBoost,Translate,OptimizationHints",
+    "--proxy-bypass-list=" + DOMESTIC_PROXY_BYPASS,
 ]
 _NO_PROXY = {"http": None, "https": None}
 
@@ -877,9 +885,9 @@ def ensure_cdp_browser(profile_dir, port=9333, url=PAGE_URL, wait=22, skip_alive
     deadline = time.time() + wait
     while time.time() < deadline:
         if _cdp_alive(port):
-            time.sleep(0.5)
+            time.sleep(0.15)
             return True
-        time.sleep(0.25)
+        time.sleep(0.15)
     return False
 
 
@@ -1308,7 +1316,7 @@ class AnntoAccountPool:
                             _close_cdp_browser(port)
                             log("annto login %s: ok (%s)" % (aid, who_ok))
                             return
-                    time.sleep(2.0)
+                    time.sleep(0.8)
                 with self._lock:
                     self._login[aid] = {"state": "failed", "message": "等待登录超时（10 分钟），请重新点击登录"}
                 log("annto login %s: timeout" % aid)
