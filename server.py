@@ -1531,9 +1531,24 @@ def _clear_held_marks(state):
         r.pop("_heldPending", None)
         r.pop("_heldCar", None)
         r.pop("_unverified", None)
+        r.pop("_mixed", None)
 
 
 UNVERIFIED_REASON = "齐套未核实：回查接口失败，先扣住，等下一轮再查"
+
+
+def truck_sent_split(hist, rows):
+    """清水一车里（发过的 CP，从没发过的 CP）。两边都有，就是「混有已发旧单」。
+    全车都发过、只是在途车牌改了的不算混有，仍按「改车牌补发一次」处理。"""
+    hist_v = (hist or {}).get("vehicles") or {}
+    old, new = [], []
+    for r in rows or []:
+        done = row_has_status(hist, r, "S", "sentAt")
+        for cp in cp_tokens(r):
+            box = old if done or cp_sent_any(hist_v, cp) else new
+            if cp not in old and cp not in new:
+                box.append(cp)
+    return old, new
 
 
 def apply_deferred_marks(deferred):
@@ -1547,6 +1562,9 @@ def apply_deferred_marks(deferred):
                 # 不知道齐没齐：与确定未齐套分开显示，但同样不自动发、不默认勾选
                 r["_unverified"] = True
                 continue
+            if d.get("mixed"):
+                r["_mixed"] = True
+                continue
             r["_held"] = True
             r["_heldReason"] = d.get("reason") or ""
             r["_heldPending"] = list(d.get("pending") or [])
@@ -1558,7 +1576,7 @@ def refresh_default_keys(state):
     state["defaultKeys"] = [r["_key"] for r in summary
                             if not state.get("ledgerCorrupt") and not r.get("_sendUncertain")
                             and not r.get("_stale") and not r.get("_sent") and not r.get("_autoSendBlocked")
-                            and not r.get("_held") and not r.get("_unverified")]
+                            and not r.get("_held") and not r.get("_unverified") and not r.get("_mixed")]
     state["unverifiedCount"] = sum(1 for r in summary if r.get("_unverified") and not r.get("_sent"))
     state["heldCount"] = sum(1 for r in summary if r.get("_held") and not r.get("_sent"))
     state["sentCount"] = sum(1 for r in summary if r.get("_sent"))
@@ -4186,6 +4204,14 @@ def prepare_auto_rule_units(state, rule_targets, hist, checked_keys=None):
         # v3.25：合并信息按「整个司机批次」拼装（含此前已单独发过的同批 CP），避免补发时只剩部分 CP
         # 单独成一条看起来像单独发货；整批一起标记已发送，之后整批不再重复发。
         full_rows = [r for r in pool if row_is_dispatched(r)] or list(rows)
+        # 发过的 CP 又混进新单：可能是同一车货的后半车，也可能是同一司机的下一趟，程序分不清，
+        # 一律拦下等人工核对，免得把旧单再发一遍。
+        old, new = truck_sent_split(hist, full_rows)
+        if old and new:
+            deferred.append({"car": _pick_real_plate(state, pool) or drv, "row": rows[0], "rows": list(rows),
+                             "waiting": True, "mixed": True, "sentCps": old, "newCps": new, "pending": [],
+                             "reason": "混有已发旧单：已发 %d 张，新单 %d 张，请人工核对后再发" % (len(old), len(new))})
+            continue
         cps = []
         for r in full_rows:
             for cp in cp_tokens(r):
@@ -4314,6 +4340,11 @@ def _deliver_wecom_locked(state, chatid=None, req_id=None, origin_chatid=None, k
         targets = [r for r in rows if not row_has_status(hist, r, "S", "sentAt")]
         # 跳过上次发送超时「结果不明」的车辆，防止下一轮定时推送盲目重复发群
         uncertain_keys = {u.get("unit_key") for u in LEDGER.list_uncertain_attempts("annto")}
+        # 清水一车合成一条消息，结果不明只记在其中一行上：整车都要跳过，否则会从别的行把整车再发一遍
+        for _ck, pool in _driver_rule_clusters([r for r in rows if site_driver_plate_rule(r)]):
+            pool_keys = {summary_row_key(r) for r in pool}
+            if pool_keys & uncertain_keys:
+                uncertain_keys |= pool_keys
         uncertain_skipped = [r for r in targets if summary_row_key(r) in uncertain_keys]
         if uncertain_skipped:
             targets = [r for r in targets if summary_row_key(r) not in uncertain_keys]
@@ -4354,10 +4385,11 @@ def _deliver_wecom_locked(state, chatid=None, req_id=None, origin_chatid=None, k
                 units = units + ru
                 units.sort(key=lambda u: order.get(summary_row_key((u.get("rows") or [u["row"]])[0]), 10 ** 9))
         if not units:
-            waiting, unverified = split_waiting(deferred)
-            if unverified:
-                msg = "没有发送：%s%s" % (unverified_text(unverified),
-                                      "；另有 %d 车未齐套" % len(waiting) if waiting else "")
+            waiting, unverified, mixed = split_waiting(deferred)
+            if unverified or mixed:
+                msg = "没有发送：" + "；".join(x for x in (
+                    unverified_text(unverified), mixed_text(mixed),
+                    "另有 %d 车未齐套" % len(waiting) if waiting else "") if x)
             elif waiting:
                 msg = "没有发送：%d 车本轮还有 CP 未完成装车/在途，待本轮 CP 全部装车在途后会自动补发（%s）" % (
                     len(waiting),
@@ -4386,8 +4418,8 @@ def _deliver_wecom_locked(state, chatid=None, req_id=None, origin_chatid=None, k
 
     msgs = [u["msg"] for u in units]
     total = len(msgs)
-    hold, unverified = split_waiting(deferred)
-    hold_note = ("；" + unverified_text(unverified)) if unverified else ""
+    hold, unverified, mixed = split_waiting(deferred)
+    hold_note = "".join("；" + x for x in (unverified_text(unverified), mixed_text(mixed)) if x)
     hold_note += ("；另有 %d 车待本轮 CP 全部装车/在途后再发（%s）" % (
         len(hold), "、".join(d["car"] for d in hold[:6]))) if hold else ""
     merged_note = ("；%s已按司机合并发送（以司机固定值匹配车号：司机历史匹配次数最多的车号，CP 固定归入该车号）" % "、".join(sorted({
@@ -4905,12 +4937,17 @@ def empty_push_notice(start, end, dp, res):
         "统计区间：%s ~ %s%s" % (start.strftime("%Y-%m-%d"), end.strftime("%Y-%m-%d"),
                              ("（%s）" % rng) if rng else ""),
     ]
-    hold, _ = split_waiting((res or {}).get("deferred"))
+    hold, _, mixed = split_waiting((res or {}).get("deferred"))
     for d in hold[:4]:
         lines.append("待齐套装车：%s 还有 %s" % (
             d.get("car") or "", "、".join((d.get("pending") or [])[:3])))
     if len(hold) > 4:
         lines.append("…另有 %d 车同样待本轮 CP 全部装车/在途后再发" % (len(hold) - 4))
+    for d in mixed[:4]:
+        lines.append("待人工核对：%s 混有已发旧单（已发 %d 张，新单 %d 张）" % (
+            d.get("car") or "", len(d.get("sentCps") or []), len(d.get("newCps") or [])))
+    if len(mixed) > 4:
+        lines.append("…另有 %d 车同样混有已发旧单" % (len(mixed) - 4))
     return "\n".join(lines)
 
 
@@ -4958,9 +4995,17 @@ def _hengan_receipt_decision(start, end, dp, res):
 
 
 def split_waiting(deferred):
-    """把扣留项分成（确定未齐套，回查失败未核实）。"""
+    """把扣留项分成（确定未齐套，回查失败未核实，混有已发旧单）。"""
     waiting = [d for d in deferred or [] if d.get("waiting")]
-    return [d for d in waiting if not d.get("unverified")], [d for d in waiting if d.get("unverified")]
+    return ([d for d in waiting if not d.get("unverified") and not d.get("mixed")],
+            [d for d in waiting if d.get("unverified")], [d for d in waiting if d.get("mixed")])
+
+
+def mixed_text(items):
+    if not items:
+        return ""
+    return "%d 车混有已发旧单，已拦下，请到操作台芜湖清水页核对后再发（%s）" % (
+        len(items), "、".join(d.get("car") or "" for d in items[:6]))
 
 
 def unverified_text(items):
@@ -4972,7 +5017,7 @@ def _dispatch_scheduled_empty_notices(start, end, dp, res, state, skip_chatids=N
     all_plats = route_platforms("annto")
     has_hengan = "hengan" in all_plats
     # 有车没核实成齐套时，不能回「无新发货信息」
-    _, unverified = split_waiting((res or {}).get("deferred"))
+    _, unverified, _ = split_waiting((res or {}).get("deferred"))
     an_errors = list(state.get("accountErrors") or []) + ([unverified_text(unverified)] if unverified else [])
     an_complete = bool(state.get("dataComplete", True)) and not unverified
     an_note = (empty_push_notice(start, end, dp, res) if an_complete
@@ -5192,10 +5237,13 @@ NO_NEW_REPLY = "无新发货信息"
 
 def skipped_reply_text(res):
     """无车可发时的群回复：默认只回「无新发货信息」；若有车在等本轮 CP 全部装车/在途，附上简短原因。"""
-    hold, unverified = split_waiting((res or {}).get("deferred"))
+    hold, unverified, mixed = split_waiting((res or {}).get("deferred"))
     if unverified:
-        return "本轮数据不完整（%s%s）" % (unverified_text(unverified),
-                                    "；另有 %d 车未齐套" % len(hold) if hold else "")
+        return "本轮数据不完整（%s）" % "；".join(x for x in (
+            unverified_text(unverified), mixed_text(mixed), "另有 %d 车未齐套" % len(hold) if hold else "") if x)
+    if mixed:
+        return "%s（%s）" % (NO_NEW_REPLY, "；".join(x for x in (
+            mixed_text(mixed), "另有 %d 车未齐套" % len(hold) if hold else "") if x))
     if not hold:
         return NO_NEW_REPLY
     parts = []
@@ -5287,14 +5335,19 @@ def handle_test_command(text):
                                        parsed.get("statusLabel") or "全部状态")
         unsent_rows = [r for r in rows if not r.get("_sent") and not r.get("_autoSendBlocked")]
         blocked_n = sum(1 for r in rows if not r.get("_sent") and r.get("_autoSendBlocked"))
-        units, deferred = prepare_auto_units(unsent_rows, state, load_history()) if unsent_rows else ([], [])
+        # 与正式推送同口径：清水按司机合并判断，其余按车
+        hist = load_history()
+        rule_rows = [r for r in unsent_rows if site_driver_plate_rule(r) and clean(r.get("司机名字"))]
+        units, deferred = prepare_auto_units([r for r in unsent_rows if r not in rule_rows], state, hist)
+        rule_units, rule_deferred = prepare_auto_rule_units(state, rule_rows, hist)
+        units, deferred = units + rule_units, deferred + rule_deferred
         blocked_txt = ("\n默认不自动发群 %d 车（%s，需在操作台手动勾选后发送）" % (
             blocked_n, "、".join(sorted({clean(r.get("服务平台")) for r in rows if not r.get("_sent") and r.get("_autoSendBlocked")})))
             if blocked_n else "")
-        waiting, unverified = split_waiting(deferred)
-        wait_txt = ""
+        waiting, unverified, mixed = split_waiting(deferred)
+        wait_txt = "".join("\n" + x for x in (unverified_text(unverified), mixed_text(mixed)) if x)
         if waiting:
-            wait_txt = "\n待本轮 CP 全部装车/在途后再发 %d 车：%s" % (
+            wait_txt += "\n待本轮 CP 全部装车/在途后再发 %d 车：%s" % (
                 len(waiting),
                 "；".join("%s 还有 %s" % (d["car"], "、".join(d["pending"][:3])) for d in waiting[:5]))
         if not units:

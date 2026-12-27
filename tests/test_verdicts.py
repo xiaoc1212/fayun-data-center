@@ -51,7 +51,7 @@ class Annto(TF.Workspace):
         self.assertEqual([(x["cp"], x["counted"]) for x in truck["lines"]], [("Q1", True), ("Q2", True), ("Q3", False)])
         self.assertIn("120方", truck["message"])
         self.assertEqual((waiting["code"], waiting["keys"], len(waiting["pendingKeys"]), waiting["canSend"]), ("pending", [], 1, False))
-        self.assertEqual([c["rule"] for c in truck["checks"][:4]], ["qs-driver", "qs-ready", "qs-plate", "qs-repost"])
+        self.assertEqual([c["rule"] for c in truck["checks"][:5]], ["qs-driver", "qs-ready", "qs-plate", "qs-repost", "qs-mixed"])
 
     def test_driver_with_an_unloaded_order_is_held_with_the_count(self):
         now = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -72,7 +72,7 @@ class Annto(TF.Workspace):
                 mock.patch.object(S, "load_history_safe", return_value=(hist, "")):
             self.fetch("main", start="2030-01-08")
             truck = self.units()[("truck", "甲")]
-        self.assertEqual((truck["code"], truck["label"], truck["reason"]), ("mixed", "含已发旧单", "01-08 已发 1 张"))
+        self.assertEqual((truck["code"], truck["label"], truck["reason"]), ("mixed", "含已发旧单", "01-08 已发 1 张，新单 1 张"))
         self.assertEqual((truck["defaultChecked"], truck["ack"], truck["hasSent"]), (False, "resend", True))
         self.assertEqual([x["cp"] for x in truck["lines"] if x["sentAt"]], ["Q1"])
 

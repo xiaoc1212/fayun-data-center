@@ -54,6 +54,8 @@
 - `tests/test_konka.py`：康佳 / 新飞双账号隔离、归日、装车量、缺数据报错与防登错账号测试。
 - `tests/test_scoped_workspace.py` 覆盖单基地查询、空结果、跨日期、任务隔离、失败保留、导出范围及发送前复核。
 - `tests/test_annto_workspace.py` 覆盖安得账号隔离、同车分趟、失败恢复、人工提前发送核对及佛山归档数据保留。
+- `tests/test_mixed_orders.py`：芜湖清水发过的 CP 混进新单先拦下，改车牌补发不受影响。
+- `tests/test_real_check.py`：真实数据核对工具不登录、不写主目录、比对结论正确。
 - `tests/test_full_fetch.py`、`tests/test_verdicts.py`：取全单据、装齐回查失败先扣住、每辆车能不能发、恒安时间门槛。
 - `tests/test_policy_catalog.py`：页面上的规则说明与程序参数一致，每条规则都有测试守着。
 - `tests/test_view_model.py`：前端筛选和勾选计算（需要 node，没有时跳过）。
@@ -72,7 +74,7 @@
 | **Web 与契约层** | `server.py`、`workbench_api.py`、`docs/API_CONTRACT.md` | HTTP 主服务与 `/api/v2/*` 聚合接口（替换前端 UI 样式直接对照 `docs/API_CONTRACT.md` 接入） |
 | **前端与运维层** | `index.html`、`static/`（`view_model.js` 计算、`board.js` 骨架、`page_*.js` 各页、`workbench.js` 其余）、`legacy.html`、`runtime_env.py`、`guardian*.py`、`*.bat` | 操作台页面、旧版对照页、开机自启与一键环境安装脚本 |
 
-改造说明见 `docs/交接报告_claude.md`。
+改造说明见 `docs/交接报告_claude.md`。用真实数据和 v3.79 逐车比对：双击 `真实数据核对.bat`，说明在交接报告第 11 节。
 
 ## 不入库的内容
 

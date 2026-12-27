@@ -37,7 +37,8 @@ class _Annto:
     def __init__(self, S, st, items, corrupt):
         self.S, self.st, self.corrupt = S, st, corrupt
         self.items = {x["key"]: x for x in items if x["platform"] == "annto"}
-        self.history = (S.load_history_safe()[0] or {}).get("vehicles") or {}
+        self.hist = S.load_history_safe()[0] or {}
+        self.history = self.hist.get("vehicles") or {}
         self.ready_names = {S.STATUS_MAP[c] for c in S.VEHICLE_READY_STATUS_CODES}
         self.details = {}
         for d in (st.get("detailRows") or []) + (st.get("pendingDetailRows") or []):
@@ -106,7 +107,8 @@ class _Annto:
 
     def judge(self, u, rows):
         """取表中最靠上的一项。未齐套、未核实、重发都要人工二次确认，结果不明和数据过期不能发。"""
-        sent = [r for r in rows if r.get("_sent")]
+        # 清水：发过的 CP 和从没发过的 CP 混在一车才拦；全车都发过、只改了车牌的仍是「待补发」
+        old, new = self.S.truck_sent_split(self.hist, rows) if u["kind"] == "truck" and u["driver"] else ([], [])
         unsent = [r for r in rows if not r.get("_sent")]
         pending = list(dict.fromkeys(p for r in unsent for p in r.get("_heldPending") or []))
         u["pendingList"] = pending
@@ -127,9 +129,10 @@ class _Annto:
             code, ack = "held", "early"
             reason = "差 %s%s" % (pending[0].replace("（", " ").replace("）", ""), " 等 %d 张" % len(pending) if len(pending) > 1 else "") \
                 if pending else "还有单没装完"
-        elif sent:
+        elif old and new:
             code, ack = "mixed", "resend"
-            reason = "%s 已发 %d 张" % (_md(u["sentAt"])[:5], sum(1 for x in u["lines"] if x["sentAt"]))
+            when = u["sentAt"] or max((x["sentAt"] for x in u["lines"]), default="")
+            reason = "%s已发 %d 张，新单 %d 张" % (_md(when)[:5] + " " if when else "", len(old), len(new))
         elif any(r.get("_repost") for r in rows):
             code, reason = "repost", "发过之后在途车牌变了"
         else:
@@ -164,6 +167,7 @@ class _Annto:
         out = [_check("annto-dedupe", *{
             "sent": ("no", "没发过", "%s 已发到%s" % (_md(u["sentAt"]), u["group"]["name"])),
             "mixed": ("warn", "没发过", "这一车里有 %d 张发过，请先核对是不是同一车货" % sum(1 for x in u["lines"] if x["sentAt"])),
+            "repost": ("ok", "去重", "都发过，因为改了车牌只补这一次"),
             "uncertain": ("warn", "没发过", "上次发送超时，群里可能已经收到"),
             "corrupt": ("warn", "没发过", "发送记录读不出来"),
         }.get(u["code"], ("ok", "没发过", "这些 CP 都没有发过")))]
@@ -229,6 +233,10 @@ class _Annto:
             repost = [x for r in rows for x in r.get("_repost") or []]
             checks.append(_check("qs-repost", "warn" if repost else "ok", "补发", "；".join(
                 "%s：%s → %s" % (x.get("cp"), x.get("from"), x.get("to")) for x in repost) or "发群后车牌没有变过，不涉及"))
+            old, new = S.truck_sent_split(self.hist, rows)
+            mix = bool(u["driver"] and old and new)
+            checks.append(_check("qs-mixed", "no" if mix else "ok", "混有旧单",
+                                 "发过 %s；没发过 %s" % (_join(old), _join(new)) if mix else "没有新旧混在一起"))
         u["checks"] = checks + self.common_checks(u)
         return u
 

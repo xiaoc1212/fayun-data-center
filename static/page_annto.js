@@ -61,7 +61,7 @@ window.AnntoPage = function (C, B) {
       "annto-repost": function () { return see(["repost"], function (n) { return n + " 辆待补发"; }); },
       "qs-repost": function () { return see(["repost"], function (n) { return n + " 车待补发"; }); },
       "annto-dedupe": function () { return see(["sent"], function (n) { return n + " 辆已发"; }); },
-      "qs-driver": function () { return see(["mixed"], function (n) { return n + " 车含已发旧单"; }); },
+      "qs-mixed": function () { return see(["mixed"], function (n) { return n + " 车待核对"; }); },
       "annto-excel-only": function () {
         var n = (S.annto && S.annto.excelOnlyCount) || 0;
         return n ? ' <button class="lk" data-a="exportExcelOnly"' + (S.busy.exporting ? " disabled" : "") + ">导出本次 " + n + " 辆</button>" : " 本次 0 辆";
