@@ -21,15 +21,28 @@ def konka_row(r):
                 说明=r.get("_note", ""))
 
 
-def export_selection(platform, state, keys, revision, directory):
+def export_excel_only(state, revision, directory):
+    """佛山这类「只写本地 Excel」的中心：页面不展示车辆，单独导出全部已取回的单。"""
+    rows = state.get("excelOnlySummaryRows") or []
+    if not rows:
+        raise ValueError("这次取回的数据里没有只写 Excel 的车")
+    keyed = [dict(r, _key="E|%d" % i) for i, r in enumerate(rows)]
+    only = dict(state, summaryRows=keyed, detailRows=state.get("excelOnlyDetailRows") or [], pendingRows=[])
+    label = "_".join(sorted({r.get("服务平台") or "" for r in rows}))
+    return export_selection("annto", only, [r["_key"] for r in keyed], revision, directory, label)
+
+
+def export_selection(platform, state, keys, revision, directory, label=""):
     if not isinstance(keys, list) or not keys or not all(isinstance(k, str) and k for k in keys):
         raise ValueError("请选择要导出的车辆")
     stamp = state.get("revision") or state.get("exportedAt") or state.get("queriedAt")
     if not stamp or revision != stamp:
         raise ValueError("查询结果已经更新，请刷新后重新选择")
     selected = set(keys)
-    rows = [r for r in state.get("rows" if platform == "konka" else "summaryRows", [])
-            if r.get("_key") in selected]
+    available = list(state.get("rows" if platform == "konka" else "summaryRows", []))
+    if platform == "annto":
+        available += state.get("pendingRows", [])      # 还没发车的车只能看和手动导出
+    rows = [r for r in available if r.get("_key") in selected]
     if len(rows) != len(selected) or {r["_key"] for r in rows} != selected:
         raise ValueError("部分车辆已变化或重复，请重新查询")
     if any(r.get("_stale") for r in rows):
@@ -48,15 +61,19 @@ def export_selection(platform, state, keys, revision, directory):
         columns += ["物流状态", "开单台数", "开单体积", "开单毛重"]
     else:
         vehicles = {(r.get("车牌号"), r.get("_trip")) for r in rows}
-        details = [d for d in state.get("detailRows", []) if (d.get("车牌号"), d.get("_trip")) in vehicles]
+        details = [d for d in state.get("detailRows", []) + state.get("pendingDetailRows", [])
+                   if (d.get("车牌号"), d.get("_trip")) in vehicles]
         def decorate(r):
-            return dict(r, 物流状态=r.get("_status"), 账号=r.get("_accountName"), 装货车牌=r.get("_ocrPlate"))
+            return dict(r, 物流状态=r.get("_status"), 账号=r.get("_accountName"), 装货车牌=r.get("_ocrPlate"),
+                        建单时间=r.get("_createdAt", ""))
         rows, details = list(map(decorate, rows)), list(map(decorate, details))
         columns += ["物流状态", "账号", "装货车牌"]
+        if any(r.get("_pendingOnly") for r in rows):
+            columns.append("建单时间")                 # 未发车的单没有确认时间
 
     os.makedirs(directory, exist_ok=True)
     filename = "%s_手动导出_%s_%s.xlsx" % (
-        NAMES[platform], datetime.datetime.now().strftime("%Y%m%d_%H%M%S"), uuid4().hex[:8])
+        NAMES[platform] + ("_" + label if label else ""), datetime.datetime.now().strftime("%Y%m%d_%H%M%S"), uuid4().hex[:8])
     path = os.path.join(directory, filename)
     fd, tmp = tempfile.mkstemp(dir=directory, suffix=".tmp")
     os.close(fd)

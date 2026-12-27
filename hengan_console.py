@@ -367,6 +367,33 @@ def normalize_push_times(times):
     return out[:4] if out else list(DEFAULT_PUSH_TIMES)
 
 
+PUSH_TIMES_PER_DAY = 2
+# 每次推送会随机延后 0~PUSH_JITTER_MAX_SECONDS 秒。时间点加上最长延后仍要落在当天，否则那一次会跨零点漏发
+PUSH_LATEST = (datetime.datetime(2000, 1, 2) - datetime.timedelta(seconds=PUSH_JITTER_MAX_SECONDS + 60)).strftime("%H:%M")
+
+
+def check_push_times(times):
+    """保存前检查推送时间：固定一天两次，且最晚不超过 PUSH_LATEST。返回规范化后的时间。"""
+    raw = [str(t or "").strip() for t in times] if isinstance(times, (list, tuple)) else []
+    out = normalize_push_times(raw) if raw else []
+    if len(raw) != PUSH_TIMES_PER_DAY or len(out) != PUSH_TIMES_PER_DAY or any(
+            not re.match(r"^\d{1,2}:\d{2}$", t) for t in raw):
+        raise ValueError("恒安固定一天推送两次，请填两个不同的时间，例如 14:00 和 22:00")
+    if out[-1] > PUSH_LATEST:
+        raise ValueError("推送时间最晚填 %s。程序会随机延后最多 %d 分钟，再晚可能跨过零点，当天那次就漏了"
+                         % (PUSH_LATEST, PUSH_JITTER_MAX_SECONDS // 60))
+    return out
+
+
+def push_times_warning(times):
+    """已保存的旧配置不合要求时给页面的提示；不悄悄替换用户的设置。"""
+    try:
+        check_push_times(times)
+    except ValueError as exc:
+        return str(exc)
+    return ""
+
+
 def due_push_slots(hhmm, times, done):
     """返回当前时刻已到点且今天还没执行过的推送时间点（不含随机偏移，供兼容/测试使用）。"""
     done_set = set(done or [])
@@ -386,7 +413,10 @@ def push_slot_due_at(date_str, slot, max_seconds=None):
     """推送时间点的实际触发时刻 = 当天该整点 + 随机偏移（分钟级）。"""
     hh, mm = [int(x) for x in str(slot).split(":")[:2]]
     base = datetime.datetime.strptime(date_str, "%Y-%m-%d").replace(hour=hh, minute=mm, second=0, microsecond=0)
-    return base + datetime.timedelta(seconds=slot_offset_seconds(date_str, slot, max_seconds))
+    due = base + datetime.timedelta(seconds=slot_offset_seconds(date_str, slot, max_seconds))
+    # 旧配置里可能还有 23:55 以后的时间：延后量收窄到当天之内，晚班不跨自然日
+    last = base.replace(hour=23, minute=59, second=0)
+    return max(base, min(due, last))
 
 
 def due_push_slots_now(now_dt, times, done, max_seconds=None):
@@ -1957,6 +1987,8 @@ def public_config():
     cfg = get_config()
     dp = dict(cfg.get("dailyPush") or {})
     dp["times"] = normalize_push_times(dp.get("times"))
+    dp["timesWarning"] = push_times_warning(dp["times"])
+    dp["latest"] = PUSH_LATEST
     return {"localExportDir": cfg.get("localExportDir") or DEFAULT_LOCAL_EXPORT_DIR,
             "dailyPush": dp}
 
@@ -2070,7 +2102,7 @@ def handle_post(sub, body):
                 if "notifyWhenEmpty" in dp:
                     allowed["notifyWhenEmpty"] = bool(dp.get("notifyWhenEmpty"))
                 if "times" in dp:
-                    allowed["times"] = normalize_push_times(dp.get("times"))
+                    allowed["times"] = check_push_times(dp.get("times"))
                 patch["dailyPush"] = allowed
             save_config_patch(patch)
             # 从关闭 → 打开时：今天已经过去的时间点记为已完成，避免一开启就立刻往群里补发；下一时间点自动生效
@@ -2107,7 +2139,7 @@ def handle_post(sub, body):
     except HenganError as exc:
         return 502, {"ok": False, "message": str(exc)}
     except ValueError as exc:
-        return 400, {"ok": False, "message": "参数错误：%s" % exc}
+        return 400, {"ok": False, "message": str(exc) if sub == "config" else "参数错误：%s" % exc}
     except Exception as exc:
         log("handle_post %s error: %s" % (sub, exc))
         return 500, {"ok": False, "message": "恒安接口错误：%s" % exc}

@@ -2284,6 +2284,32 @@ def driver_fix_get(site, driver):
     return (driver_fix_load().get("units") or {}).get(_driver_fix_key(site, driver)) or {}
 
 
+PLATE_RE = re.compile(r"^[\u4e00-\u9fa5][A-Z][A-Z0-9]{4,5}[A-Z0-9挂学警港澳]$")
+
+
+def driver_fix_set(site, driver, plate):
+    """人工校准「司机 → 固定车号」，用于司机换车。只改车号，不改 CP 清单和发送时间。"""
+    site, driver = clean(site), clean(driver)
+    plate = re.sub(r"[\s·.]+", "", clean(plate)).upper()
+    if not (site and driver):
+        raise ValueError("缺少中心或司机")
+    if not PLATE_RE.match(plate):
+        raise ValueError("车牌格式不对，请填完整车牌，例如 皖N12345")
+    with DRIVER_FIX_LOCK:
+        d = driver_fix_load()
+        rec = d.setdefault("units", {}).setdefault(_driver_fix_key(site, driver), {})
+        previous = clean(rec.get("plate"))
+        rec.update(site=_driver_plate_site_key(site), driver=driver, plate=plate, manualAt=state_now())
+        if previous and previous != plate:
+            rec["previousPlate"] = previous
+        tmp = DRIVER_FIX_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, DRIVER_FIX_PATH)
+    log("driver plate calibrated by hand: %s|%s %s -> %s" % (site, driver, previous or "-", plate))
+    return dict(rec)
+
+
 def driver_fix_save(site, driver, plate, cps=None, msg="", when=None):
     """记录「司机 → 固定车号 + 固定 CP 单号清单」：已发过群后锁定，后续新 CP 并进同一辆车（同一车号）。"""
     site, driver, plate = clean(site), clean(driver), clean(plate)
@@ -2344,39 +2370,47 @@ def _pick_driver_history_plate(site, drv, prefer_plates=None, cands=None):
     return best
 
 
-def _pick_real_plate(state, pool_rows):
-    """v3.75：以司机为固定值，先确定车号、再把 CP 固定进去 ——
-    ① 该司机已有固定车号（发过群锁定 / driver_plate_fix.json）→ 直接沿用；
-    ② 否则取该司机过去 30 天匹配次数最多的车号（即使当前订单已被上游改挂成别的车牌，仍用该车号）；
-    ③ 没有历史记录时，才退化为「本批出现过的车牌里单张 CP 体积最大」的旧规则。"""
+PLATE_SOURCES = ("装货识别", "已固定车号", "30 天最多", "最大体积")
+
+
+def resolve_real_plate(state, pool_rows):
+    """以司机为固定值确定真实车牌，返回 (车牌, 来源)。来源依次是 PLATE_SOURCES 里的四级：
+    ① 装货时识别的真实车牌（ocrVehicleCard，同组多张 CP 取出现次数最多的）；
+    ② 该司机已固定的车号（发群时锁定，或在页面上人工校准，见 driver_plate_fix.json）；
+    ③ 该司机过去 30 天匹配次数最多的车号（即使当前订单已被上游改挂成别的车牌）；
+    ④ 都没有时，取本批出现过的车牌里单张 CP 体积最大的。"""
     rows = list(pool_rows or [])
-    # v3.76：① 装货时的真实车牌（ocrVehicleCard）优先（同组多张 CP 取出现次数最多的）
     ocr_stat = {}
     for _r in rows:
         _op = clean(_r.get("_ocrPlate"))
         if _op:
             ocr_stat[_op] = ocr_stat.get(_op, 0) + 1
     if ocr_stat:
-        return max(ocr_stat.items(), key=lambda kv: kv[1])[0]
+        return max(ocr_stat.items(), key=lambda kv: kv[1])[0], PLATE_SOURCES[0]
     site = clean(rows[0].get("服务平台")) if rows else ""
     drv = clean(rows[0].get("司机名字")) if rows else ""
     if site and drv:
         fix = driver_fix_get(site, drv)
         if clean(fix.get("plate")):
-            return clean(fix["plate"])
+            return clean(fix["plate"]), PLATE_SOURCES[1]
     cands = _plate_candidates(state, pool_rows)
     if site and drv:
-        top = (rows[0]["_historyPlate"] if "_historyPlate" in rows[0] else
-               _pick_driver_history_plate(site, drv, prefer_plates=list(cands.keys()), cands=cands))
+        if "_historyPlate" in rows[0]:
+            top, source = rows[0]["_historyPlate"], rows[0].get("_historySource") or PLATE_SOURCES[2]
+        else:
+            top = _pick_driver_history_plate(site, drv, prefer_plates=list(cands.keys()), cands=cands)
+            source = PLATE_SOURCES[2]
         if top:
-            return top
-    if not cands:
-        return ""
+            return top, source
     best_plate, best_vol = "", None
     for plate, vol in cands.items():
         if best_vol is None or vol > best_vol + 1e-9:
             best_vol, best_plate = vol, plate
-    return best_plate
+    return best_plate, PLATE_SOURCES[3] if best_plate else ""
+
+
+def _pick_real_plate(state, pool_rows):
+    return resolve_real_plate(state, pool_rows)[0]
 
 
 def build_driver_merged_message(state, group_rows, pool_rows):
@@ -3247,9 +3281,9 @@ def _snapshot_driver_plates(state):
     # 页面打开详情或发送预览只读本次查询的司机历史，避免意外触发跨账号联网。
     rules = [r for r in state["summaryRows"] if site_driver_plate_rule(r) and clean(r.get("司机名字"))]
     for _, rows in _driver_rule_clusters(rules):
-        plate = "" if any(r.get("_ocrPlate") for r in rows) else _pick_real_plate(state, rows)
+        plate, source = ("", "") if any(r.get("_ocrPlate") for r in rows) else resolve_real_plate(state, rows)
         for row in rows:
-            row["_historyPlate"] = plate
+            row["_historyPlate"], row["_historySource"] = plate, source
 
 
 def run_export_data(start, end, include_pending=True, trigger="console", param_extra=None,

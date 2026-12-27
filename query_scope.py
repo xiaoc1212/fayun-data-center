@@ -112,7 +112,8 @@ def merge_annto(previous, current, known):
                 r for r in old.get(field, []) if owner(r) in known and owner(r) not in replaced]
     rows, details = merged["summaryRows"], merged["detailRows"]
     meta = {r["key"]: r for r in merged["scopeResults"]}
-    for detail in details + merged.get("pendingRows", []) + merged.get("pendingDetailRows", []):
+    for detail in details + (merged.get("pendingRows", []) + merged.get("pendingDetailRows", [])
+                             + merged["excelOnlySummaryRows"] + merged["excelOnlyDetailRows"]):
         detail["_stale"] = not meta.get(owner(detail), {}).get("ok")
     merged["accountErrors"] = [r.get("name", r["key"]) + "：" + r.get("message", "查询失败")
                                for r in merged["scopeResults"] if not r["ok"]]

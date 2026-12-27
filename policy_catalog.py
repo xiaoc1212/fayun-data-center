@@ -1,0 +1,95 @@
+# -*- coding: utf-8 -*-
+"""业务规则清单：页面「本页规则」、车辆详情的逐条判定、系统设置里的规则说明都从这里取。
+
+- 天数、时间点、适用中心一律从程序的常量和配置读取，不在文字里写死；
+- 每条规则写明由哪些测试守着，tests/test_policy_catalog.py 会检查测试真实存在、参数与代码一致；
+- 只用于说明，不能从页面关闭或修改。
+"""
+import hengan_console as H
+
+
+def _names(items):
+    return "、".join(items) or "无"
+
+
+def build(S):
+    accounts = {a["id"]: a["client"] for a in S.ANNTO.enabled_accounts()}
+    zhilian = accounts.get("zhilian")
+    back, history = S.CONFIRM_LOOKBACK_DAYS, S.DRIVER_PLATE_HISTORY_DAYS
+    ready = _names([S.STATUS_MAP[c] for c in S.VEHICLE_READY_STATUS_CODES])
+    gate, late = "%02d:%02d" % H.PUSH_GATE_TIME, "%02d:%02d" % H.PUSH_CUTOFF_TIME
+    jitter = H.PUSH_JITTER_MAX_SECONDS // 60
+    special, excel_only = _names(S.driver_plate_sites()), _names(S.excel_only_sites())
+
+    def rule(rid, page, title, short, scope, why, tests, params=None, card=True):
+        return {"id": rid, "page": page, "title": title, "short": short, "scope": scope, "why": why,
+                "tests": tests, "params": params or {}, "card": card}
+
+    return [
+        # ---- 安得 · 普通中心 ----
+        rule("annto-ready", "normal", "装齐才发",
+             "整趟 CP 都到%s才放行。查不到结果就先扣住。" % ready, "全部中心",
+             "避免一车分几次发、方数不全。宁可晚发一轮，也不发半截车。",
+             ["test_baseline.Baseline.test_hold_until_all_loaded",
+              "test_full_fetch.FailClosed.test_scheduled_push_waits_for_the_next_round"],
+             {"readyStatus": list(S.VEHICLE_READY_STATUS_CODES)}),
+        rule("annto-full", "normal", "先取全，再筛选",
+             "多取前 %d 天的单，按整趟最后一张 CP 的确认时间归日。" % back, "全部中心",
+             "前一天建单、当天才确认的车不会漏；只取部分状态会让方数和日期都算错。",
+             ["test_full_fetch.FullFetch.test_arrived_and_in_transit_orders_of_one_trip_stay_together",
+              "test_full_fetch.FullFetch.test_arrived_order_decides_the_day_of_the_trip"], {"lookbackDays": back}),
+        rule("annto-repost", "normal", "改车牌补发一次",
+             "发群后在途车牌变了，每张 CP 自动补发一次，之后再改不发。", "名称含「芜湖」的中心",
+             "这些中心的群消息里写了在途车牌，车牌变了消息就过时。",
+             ["test_baseline.Baseline.test_plate_change_reposts_once_wuhu_only"]),
+        rule("annto-dedupe", "normal", "按 CP 去重",
+             "发过的 CP 不再发，车牌改了也认得出。", "全部中心", "防止重复发送。",
+             ["test_baseline.Baseline.test_dedupe_by_cp"]),
+        rule("annto-excel-only", "normal", "只进 Excel", "不展示、不发群，可单独导出。", excel_only,
+             "不是我们的业务，但要留数据供导入公司物流平台。",
+             ["test_baseline.Baseline.test_foshan_excel_only",
+              "test_policy_catalog.Export.test_excel_only_sites_have_their_own_export"], {"sites": S.excel_only_sites()}),
+        rule("annto-zhilian", "normal", "智链只取无锡",
+             "%s发往 %d 个报价城市的单。" % (_names(zhilian.sites), len(zhilian.dest_cities)) if zhilian else "未启用",
+             "智链账号", "这个账号只负责联合招标的线路。", ["test_policy_catalog.Catalog.test_parameters_match_the_program"],
+             {"sites": list(zhilian.sites), "cities": list(zhilian.dest_cities)} if zhilian else {}, card=False),
+        # ---- 安得 · 芜湖清水 ----
+        rule("qs-driver", "qingshui", "认司机，不认车牌",
+             "同一司机的单算一车，合成一条消息。一车可能装 2～3 天。", special,
+             "开单时先填虚假车牌锁单，装完又会改回去；发车时司机一定是真的。",
+             ["test_baseline.Baseline.test_wuhu_driver_merge_two_plates",
+              "test_full_fetch.QingShui.test_truck_loaded_over_three_days_is_one_message_of_150"], {"sites": S.driver_plate_sites()}),
+        rule("qs-ready", "qingshui", "有单没装完就不发",
+             "查他近 %d 天的所有单。查不到结果就先扣住。" % S.VEHICLE_WAIT_LOOKBACK_DAYS, special,
+             "只要系统里还有他的单没装完，信息就不发，免得一车被切碎。",
+             ["test_baseline.Baseline.test_hold_until_all_loaded",
+              "test_full_fetch.FailClosed.test_stale_driver_history_cannot_release_a_truck"],
+             {"days": S.VEHICLE_WAIT_LOOKBACK_DAYS}),
+        rule("qs-plate", "qingshui", "抬头用真实车牌",
+             " → ".join(S.PLATE_SOURCES) + "，依次取。", special,
+             "装货时识别的车牌一定准；没有识别时，司机最常用的车牌最可信（近 %d 天）。" % history,
+             ["test_policy_catalog.RealPlate.test_four_levels_in_order"], {"sources": list(S.PLATE_SOURCES), "historyDays": history}),
+        rule("qs-repost", "qingshui", "发后改车牌，补发一次", "每张 CP 只补一次。", special,
+             "群消息里写了在途车牌，车牌变了消息就过时。",
+             ["test_baseline.Baseline.test_plate_change_reposts_once_wuhu_only"]),
+        # ---- 恒安 ----
+        rule("hg-gate", "hengan", "%s 前一律等待" % gate, "等当天加单完成。", "三个基地", "当天中午前还会陆续加单，提前发会缺单。",
+             ["test_baseline.Baseline.test_hengan_gates", "test_verdicts.Hengan.test_gate_times"], {"gate": gate}, card=False),
+        rule("hg-departed", "hengan", "有实际发车时间才发", "已装车、已到位都不算。", "三个基地", "只发已经离场的车。",
+             ["test_baseline.Baseline.test_hengan_gates", "test_verdicts.Hengan.test_gate_times"], card=False),
+        rule("hg-late", "hengan", "%s 补查一次" % late, "仍无司机且未发车的，当日不发。", "三个基地",
+             "给下午才发车的车一次补发机会；到晚上车还没进场，就是第二天的事了。",
+             ["test_verdicts.Hengan.test_gate_times"], {"cutoff": late}, card=False),
+        rule("hg-manual", "hengan", "晚发车要人工发", "%s 后才发车的，自动推送不会再发。" % late, "三个基地",
+             "一天只推两次，次日不自动补发。", ["test_verdicts.Hengan.test_late_departure_needs_a_person"], card=False),
+        rule("hg-push", "hengan", "一天推两次",
+             "随机延后 0～%d 分钟，时间最晚填 %s。" % (jitter, H.PUSH_LATEST), "自动任务", "再晚可能跨过零点，当天那次就漏了。",
+             ["test_policy_catalog.PushTimes.test_two_times_and_never_past_midnight"],
+             {"perDay": H.PUSH_TIMES_PER_DAY, "latest": H.PUSH_LATEST, "jitterMinutes": jitter}, card=False),
+        rule("hg-trip", "hengan", "一天一车算一趟", "同基地、同车牌、同计划装车日，前一天计划和当天加单合并。", "三个基地",
+             "加单和原计划是同一车货。", ["test_baseline.Baseline.test_same_as_v379_hengan"]),
+        rule("hg-real", "hengan", "数量用实装", "订单员回填的优先，按开单比例分给客户；没回填用开单量。", "三个基地",
+             "群里和 Excel 要写实际装车数量。", ["test_baseline.Baseline.test_hengan_actual_loaded_volume"]),
+        rule("hg-carrier", "hengan", "只看本公司承运", "多取前 %d 天；其他承运商和已取消的单不进来。" % H.LOOKBACK_DAYS, "三个基地",
+             "防止混入别家的单。", ["test_baseline.Baseline.test_hengan_gates"], {"lookbackDays": H.LOOKBACK_DAYS}),
+    ]

@@ -12,10 +12,12 @@ import sys
 import threading
 
 import runtime_env
+import verdicts
 from ledger_db import LedgerCorruptError
 from progress_bus import PROGRESS, JobCancelledError
 import ledger_migration
 import manual_export
+import policy_catalog
 
 
 def _clean(v):
@@ -662,6 +664,9 @@ def build_overview(S):
         },
         "counts": counts,
         "items": items,
+        "units": {"annto": verdicts.annto_units(S, annto_st, items, corrupt),
+                  "hengan": verdicts.hengan_units(S, hengan_st, items, corrupt)},
+        "now": S.state_now(),
         "platformMeta": {
             "annto": {
                 "empty": bool(annto_st.get("empty")),
@@ -1092,6 +1097,9 @@ def export_dirs(S):
 
 def export_selected(S, body):
     platform = body.get("platform")
+    if platform == "annto" and body.get("scope") == "excelOnly":
+        state = _safe_read_json(S.CONSOLE_STATE_PATH) or _safe_read_json(S.STATE_PATH)
+        return 200, manual_export.export_excel_only(state, body.get("revision"), export_dirs(S)["annto"])
     if platform == "annto":
         state = _safe_read_json(S.CONSOLE_STATE_PATH) or _safe_read_json(S.STATE_PATH)
     elif platform == "hengan":
@@ -1236,6 +1244,24 @@ def _reject_narrow(S, body):
         return 409, {"ok": False, "message": "这批安得数据是按条件取的，整车可能缺单。请重新获取数据后再预览。"}
 
 
+def set_driver_plate(S, body):
+    """详情里的「修改固定车牌」：只允许给用司机规则的中心、当前结果里出现过的司机改。"""
+    site, driver = _clean(body.get("site")), _clean(body.get("driver"))
+    if not S.site_driver_plate_rule({"服务平台": site}):
+        raise ValueError("只有%s按司机固定车牌" % "、".join(S.driver_plate_sites()))
+    st = _load_annto_state(S, prefer_console=True)
+    rows = [r for r in (st.get("summaryRows") or []) + (st.get("pendingRows") or [])
+            if _clean(r.get("服务平台")) == site and _clean(r.get("司机名字")) == driver]
+    if not driver or not rows:
+        raise ValueError("当前结果里没有这位司机，请重新获取数据")
+    rec = S.driver_fix_set(site, driver, body.get("plate"))
+    plate, source = S.resolve_real_plate(st, [r for r in rows if not r.get("_pendingOnly")] or rows)
+    message = "%s的固定车牌已改为 %s。" % (driver, rec["plate"])
+    if source == S.PLATE_SOURCES[0] and plate != rec["plate"]:
+        message += "这一车有装货识别 %s，抬头仍用它；没有识别时才用固定车牌。" % plate
+    return 200, {"ok": True, "plate": plate, "source": source, "fixedPlate": rec["plate"], "message": message}
+
+
 def handle_get(S, sub, qs=None):
     sub = (sub or "").strip("/")
     qs = qs or {}
@@ -1243,6 +1269,7 @@ def handle_get(S, sub, qs=None):
         return 200, build_overview(S)
     if sub == "annto-state":
         state = _safe_read_json(S.CONSOLE_STATE_PATH) or _safe_read_json(S.STATE_PATH) or {"empty": True}
+        state["excelOnlyCount"] = len(state.get("excelOnlySummaryRows") or [])
         for key in ("excelOnlySummaryRows", "excelOnlyDetailRows"):
             state.pop(key, None)
         state["supportsAccountQuery"] = True
@@ -1251,6 +1278,11 @@ def handle_get(S, sub, qs=None):
         return 200, state
     if sub == "progress":
         return 200, PROGRESS.snapshot(job_id=_clean(qs.get("jobId")) or None, scope=_clean(qs.get("scope")) or None)
+    if sub == "policy":
+        return 200, {"ok": True, "rules": policy_catalog.build(S), "anntoAccounts": [
+            {"key": a["id"], "name": a["name"], "sites": list(a["client"].sites), "cities": list(a["client"].dest_cities)}
+            for a in S.ANNTO.enabled_accounts()],
+            "driverSites": S.driver_plate_sites(), "excelOnlySites": S.excel_only_sites()}
     if sub == "accounts":
         return 200, {"ok": True, "accounts": unified_accounts(S)}
     if sub == "ledger/status":
@@ -1277,6 +1309,8 @@ def handle_post(S, sub, body):
     try:
         if sub == "export-selected":
             return export_selected(S, body)
+        if sub == "driver-plate":
+            return set_driver_plate(S, body)
         if sub == "send-preview":
             return _reject_narrow(S, body) or build_send_preview(S, body)
         if sub == "send-confirm":
