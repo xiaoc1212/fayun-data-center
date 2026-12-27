@@ -146,12 +146,14 @@ def guard(S):
     return count
 
 
-def check_logins(S):
+def check_logins(S, only=""):
     """逐个账号查一条单据，看登录还有没有效。返回 [{platform,key,name,ok,message}]。"""
     out = []
-    for acc in S.ANNTO.enabled_accounts():
+    for acc in S.ANNTO.enabled_accounts() if only != "hengan" else []:
         ok, msg = acc["client"].probe()
         out.append({"platform": "annto", "key": acc["id"], "name": acc["name"], "ok": bool(ok), "message": "" if ok else msg, "count": 0})
+    if only == "annto":
+        return out
     HA = S.HENGAN_CONSOLE.HA
     data = HA.load_accounts()
     for acc in data["accounts"]:
@@ -164,11 +166,12 @@ def check_logins(S):
 def record(S, raw):
     """取数时顺手把接口返回的原始单据记下来，供离线重放。"""
     for acc in S.ANNTO.enabled_accounts():
-        def post(payload, timeout=30, url=None, real=acc["client"]._post, box=raw["annto"].setdefault(acc["id"], {"orders": {}})["orders"]):
+        def post(payload, timeout=30, url=None, real=acc["client"]._post, key=acc["id"]):
             data = real(payload, timeout=timeout, url=url)
             if "dispatchNo" in payload:
                 raw["anntoItems"][payload["dispatchNo"]] = data.get("data") or []
             else:
+                box = raw["annto"].setdefault(key, {"orders": {}})["orders"]
                 for o in (data.get("data") or {}).get("list") or []:
                     box[str(o.get("dispatchNo"))] = json.loads(json.dumps(o))
             return data
@@ -277,6 +280,7 @@ def main(argv=None):
     ap.add_argument("--source", default="", help="已经登录过的主目录，只读三个登录文件")
     ap.add_argument("--v379", default="", help="同事 v3.79 的程序目录，只读")
     ap.add_argument("--work", default="", help="核对用的隔离目录")
+    ap.add_argument("--only", choices=("annto", "hengan"), default="", help="只核对一个平台")
     ap.add_argument("--port", type=int, default=8766)
     ap.add_argument("--yes", action="store_true", help="不等按回车")
     ap.add_argument("--no-page", action="store_true", help="只出表，不打开页面")
@@ -323,7 +327,7 @@ def main(argv=None):
     import server as S
     count = guard(S)
     say("\n正在检查登录是否有效……")
-    logins = check_logins(S)
+    logins = check_logins(S, args.only)
     for x in logins:
         say("  %s %s%s" % ("√" if x["ok"] else "×", x["name"], "" if x["ok"] else "：%s" % x["message"]))
     if not any(x["ok"] for x in logins):

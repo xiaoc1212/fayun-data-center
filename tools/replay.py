@@ -99,8 +99,9 @@ def run_annto(S, wecom, raw):
     missing = set()
     for acc in S.ANNTO.enabled_accounts():
         got = raw["annto"].get(acc["id"])
-        if got is None:                      # 这个账号本次没取成功：两个版本都当它没有数据
-            got = {"orders": [], "items": {}}
+        if got is None:                      # 这个账号本次没取成：两个版本都不查它
+            acc["enabled"] = False
+            continue
         acc["client"]._post = AnntoReplay(got["orders"], raw["anntoItems"], missing)
     dp = {"range": "last3d", "includePending": True, "statusCodes": [], "notifyWhenEmpty": False}
     res = S._run_scheduled_push(dp, "interval-push")

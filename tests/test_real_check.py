@@ -88,7 +88,7 @@ class RealCheck(unittest.TestCase):
         self.root = tempfile.mkdtemp(prefix="console-test-")
         self.source, self.work = os.path.join(self.root, "主目录"), os.path.join(self.root, "真实核对")
         os.makedirs(os.path.join(self.source, ".cache"))
-        cookie = {"cookies": [{"name": "t", "value": "SECRET-COOKIE", "domain": ".annto.com"}]}
+        cookie = {"cookies": [{"name": "midea_auth", "value": "SECRET-COOKIE", "domain": ".annto.com"}]}
         accounts = {"accounts": [{"key": k, "name": n, "token": k, "refreshToken": "SECRET-REFRESH", "tenant": "T1", "profileDir": os.path.join(self.source, "profiles", k)}
                                  for k, n in (("shandong", "山东基地"), ("shangyu", "上虞基地"), ("wuhu", "芜湖基地"))]}
         for name, value in (("cookies.json", cookie), ("cookies.b.json", cookie), ("accounts.json", accounts), ("config.json", {"wecom": {"note": "SECRET-WECOM"}}),
@@ -163,6 +163,21 @@ class RealCheck(unittest.TestCase):
         wb = load_workbook(os.path.join(self.work, "结果", again, "逐车比对表_带同事发送历史.xlsx"))
         row, = [r for r in wb["安得逐车"].iter_rows(min_row=3, values_only=True) if r[2] == "测旧单"]
         self.assertIn("混有已发旧单", row[10])
+
+    def test_expired_annto_cookie_is_reported_and_hengan_still_compared(self):
+        """2026-12-27 真实发生过：登录 Cookie 过期，接口返回空列表，工具误报「凭据有效」、取到 0 单。"""
+        past = {"cookies": [{"name": "midea_auth", "value": "x", "domain": ".annto.com", "expires": 1000000000},
+                            {"name": "MAS_TGC", "value": "x", "domain": ".annto.com"}, {"name": "JSESSIONID", "value": "x", "domain": "anapi.annto.com"}]}
+        for name in ("cookies.json", "cookies.b.json"):
+            with open(os.path.join(self.source, name), "w", encoding="utf-8") as f:
+                json.dump(past, f)
+        out, text = self.run_tool()
+        self.assertEqual(out["code"], 0, text[-1500:])
+        self.assertIn("× 青佳：安得登录已过期", text)
+        self.assertIn("× 智链：安得登录已过期", text)
+        self.assertFalse([u for u in out["seen"] if "annto.com" in u])
+        self.assertNotIn("安得 0 车", text)
+        self.assertIn("恒安 ", text)
 
     def test_expired_logins_stop_without_logging_in(self):
         out, text = self.run_tool("expired")

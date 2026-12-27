@@ -54,6 +54,7 @@
 - `tests/test_konka.py`：康佳 / 新飞双账号隔离、归日、装车量、缺数据报错与防登错账号测试。
 - `tests/test_scoped_workspace.py` 覆盖单基地查询、空结果、跨日期、任务隔离、失败保留、导出范围及发送前复核。
 - `tests/test_annto_workspace.py` 覆盖安得账号隔离、同车分趟、失败恢复、人工提前发送核对及佛山归档数据保留。
+- `tests/test_annto_login.py`：安得登录过期或失效时报「需登录」，不当成没有单。
 - `tests/test_mixed_orders.py`：芜湖清水发过的 CP 混进新单先拦下，改车牌补发不受影响。
 - `tests/test_real_check.py`：真实数据核对工具不登录、不写主目录、比对结论正确。
 - `tests/test_full_fetch.py`、`tests/test_verdicts.py`：取全单据、装齐回查失败先扣住、每辆车能不能发、恒安时间门槛。
