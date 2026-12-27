@@ -340,6 +340,8 @@ def _explain_annto_row(S, st, r, didx=None):
         reasons.append({"title": "齐套扣留", "detail": "%s%s" % (r.get("_heldReason") or "有未装车单据", ("：" + pend) if pend else "")})
     elif r.get("_unverified"):
         reasons.append({"title": "齐套未核实", "detail": "%s。人工确认装齐后也可以发送" % S.UNVERIFIED_REASON})
+    elif r.get("_mixed"):
+        reasons.append({"title": "混有已发旧单", "detail": "同一司机这一车里有发过的 CP，已拦下，核对后可以人工发送"})
     elif r.get("_repost"):
         rp_txt = "；".join("%s：%s → %s" % (x.get("cp"), x.get("from"), x.get("to")) for x in r["_repost"])
         reasons.append({"title": "车牌改动待补发", "detail": "在途车牌已变更（最多补发 1 次）：%s" % rp_txt})
@@ -446,7 +448,8 @@ def build_overview(S):
         is_sent = bool(r.get("_sent"))
         is_held = bool(r.get("_held"))
         is_unverified = bool(r.get("_unverified")) and not is_held
-        is_repost = bool(r.get("_repost"))
+        is_mixed = bool(r.get("_mixed"))
+        is_repost = bool(r.get("_repost")) and not is_mixed
         is_uncertain = bool(r.get("_sendUncertain"))
 
         if corrupt:
@@ -457,6 +460,8 @@ def build_overview(S):
             bucket, tag = "waiting", "账号查询失败" if r.get("_stale") else "待齐套"
         elif is_unverified and not is_sent:
             bucket, tag = "waiting", "齐套未核实"
+        elif is_mixed:
+            bucket, tag = "review", "含已发旧单·请核对"
         elif is_repost:
             bucket, tag = "review", "车牌改动·待补发"
         elif is_sent:
@@ -476,7 +481,7 @@ def build_overview(S):
             "statusTag": tag,
             "canSend": not corrupt and not r.get("_stale") and not is_uncertain,
             "defaultChecked": (not corrupt and not r.get("_autoSendBlocked") and not r.get("_stale")
-                               and not is_held and not is_unverified and not is_sent and not is_uncertain),
+                               and not is_held and not is_unverified and not is_mixed and not is_sent and not is_uncertain),
             "isResend": is_sent,
             "isHeld": is_held,
             "isUnverified": is_unverified,
@@ -785,6 +790,7 @@ def build_send_preview(S, body, states=None):
 
     if annto_rows:
         units = S.build_manual_send_units(annto_st, annto_rows)
+        annto_hist = S.load_history_safe()[0]
         for u in units:
             rows_u = u.get("rows") or [u["row"]]
             if any(rx.get("_stale") for rx in rows_u):
@@ -793,6 +799,10 @@ def build_send_preview(S, body, states=None):
             uk = r0.get("_key") or S.summary_row_key(r0)
             cid, gname, rwarn = S.route_resolve("annto", _clean(r0.get("服务平台")))
             is_resend = any(bool(rx.get("_sent")) for rx in rows_u)
+            if u.get("mergedByDriver") or S.site_driver_plate_rule(r0):
+                # 混有旧单要按重发确认；全车都发过、只是改了车牌的，是正常补发，不用当重发确认
+                old, new = S.truck_sent_split(annto_hist, rows_u)
+                is_resend = bool(old) and (bool(new) or not any(rx.get("_repost") for rx in rows_u))
             unready = [rx for rx in rows_u if not rx.get("_sent") and (rx.get("_held") or rx.get("_unverified"))]
             is_held = bool(unready)
             is_uncertain = any((rx.get("_key") or S.summary_row_key(rx)) in uncertain_annto for rx in rows_u)

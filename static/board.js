@@ -189,7 +189,7 @@ window.Board = function (C) {
     if (u.code === "uncertain") return ["上次发送时企业微信没有回应。请先到群里看有没有收到。", b("unitGot", "群里有，记为已发") + b("unitNotGot", "群里没有，允许重发")];
     if (u.code === "held") return ["还没装齐：" + esc((u.pendingList || []).join("、") || u.reason) + "。", b("confirmUnit", "我已核对，提前发这一车", "danger")];
     if (u.code === "unverified") return ["没查到装没装齐，自动推送已先扣住，等下一轮再查。", b("confirmUnit", "我已核实装齐，允许发送", "danger")];
-    if (u.code === "mixed") return ["这一车里有发过的旧单。请先核对是不是同一车货，再决定要不要整车再发。", b("confirmUnit", "我已核对，整车再发一次", "danger")];
+    if (u.code === "mixed") return ["混有发过的旧单，自动推送已拦下。是同一车货就整车再发；如果是下一趟，先在下面把旧单内容删掉再发。", b("confirmUnit", "我已核对，允许发送", "danger")];
     if (u.code === "sent") return [esc((u.reason || "") + " 已发到" + u.group.name) + "。", u.canSend ? b("confirmUnit", "要重发这一车", "danger") : ""];
     if (u.manual) return [esc(u.manual) + "。", ""];
     if (u.code === "repost") return ["发过之后在途车牌变了，这次会补发一次。", ""];
