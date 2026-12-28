@@ -1,4 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { SelectionBar } from '../components/SelectionBar';
+import { useBoardSelection } from '../store/useBoardSelection';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Alert, Button, Checkbox, DatePicker, Input, Popover, Segmented, Spin, Tooltip } from 'antd';
 import {
   CloudDownloadOutlined,
@@ -64,13 +66,37 @@ function differs(a?: number | null, b?: number | null): boolean {
 
 function readStoredRulesOpen(): boolean {
   try {
-    return localStorage.getItem('console.rules.v3.konka') !== 'false';
+    return localStorage.getItem('console.rules.v3.konka') === 'true';
   } catch {
-    return true;
+    return false;
   }
 }
 
-export const KonkaPage: React.FC = () => {
+export function useKonkaBoard() {
+  const [tab, setTab] = useState<KonkaTab>('plan');
+  const [srcChecked, setSrcChecked] = useState<Record<string, boolean>>({ konka: true, xinfei: true });
+  const [rulesOpen, setRulesOpen] = useState<boolean>(readStoredRulesOpen);
+  const [pickedByTab, setPickedByTab] = useState<Record<KonkaTab, PickedFacets>>({ plan: {}, records: {} });
+  const [queryByTab, setQueryByTab] = useState<Record<KonkaTab, string>>({ plan: '', records: '' });
+  const [pageByTab, setPageByTab] = useState<Record<KonkaTab, number>>({ plan: 1, records: 1 });
+  const [foldByTab, setFoldByTab] = useState<Record<KonkaTab, FoldState>>({
+    plan: { one: {}, all: null },
+    records: { one: {}, all: null },
+  });
+  const [shut, setShut] = useState(false);
+  return {
+    tab, setTab,
+    srcChecked, setSrcChecked,
+    rulesOpen, setRulesOpen,
+    pickedByTab, setPickedByTab,
+    queryByTab, setQueryByTab,
+    pageByTab, setPageByTab,
+    foldByTab, setFoldByTab,
+    shut, setShut,
+  };
+}
+
+export const KonkaPage: React.FC<{ board: ReturnType<typeof useKonkaBoard> }> = ({ board }) => {
   const {
     overview,
     overviewErr,
@@ -106,41 +132,25 @@ export const KonkaPage: React.FC = () => {
     go,
   } = useAppStore();
 
-  const [tab, setTab] = useState<KonkaTab>('plan');
-  const [srcChecked, setSrcChecked] = useState<Record<string, boolean>>({ konka: true, xinfei: true });
-  const [rulesOpen, setRulesOpen] = useState<boolean>(readStoredRulesOpen);
-  const [pickedByTab, setPickedByTab] = useState<Record<KonkaTab, PickedFacets>>({ plan: {}, records: {} });
-  const [queryByTab, setQueryByTab] = useState<Record<KonkaTab, string>>({ plan: '', records: '' });
-  const [pageByTab, setPageByTab] = useState<Record<KonkaTab, number>>({ plan: 1, records: 1 });
-  const [foldByTab, setFoldByTab] = useState<Record<KonkaTab, FoldState>>({
-    plan: { one: {}, all: null },
-    records: { one: {}, all: null },
-  });
-  const [shut, setShut] = useState(false);
+  const {
+    tab, setTab,
+    srcChecked, setSrcChecked,
+    rulesOpen, setRulesOpen,
+    pickedByTab, setPickedByTab,
+    queryByTab, setQueryByTab,
+    pageByTab, setPageByTab,
+    foldByTab, setFoldByTab,
+    shut, setShut,
+  } = board;
   const [isWide, setIsWide] = useState(() =>
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 1840px)').matches : false,
   );
-
-  const useBarRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     const mq = window.matchMedia('(min-width: 1840px)');
     const onChange = (e: MediaQueryListEvent) => setIsWide(e.matches);
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
-  }, []);
-
-  useEffect(() => {
-    const el = useBarRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    const update = () => document.documentElement.style.setProperty('--use', `${el.offsetHeight}px`);
-    update();
-    const ro = new ResizeObserver(update);
-    ro.observe(el);
-    return () => {
-      ro.disconnect();
-      document.documentElement.style.removeProperty('--use');
-    };
   }, []);
 
   const allUnits = useMemo(() => overview?.units?.konka || [], [overview]);
@@ -277,7 +287,7 @@ export const KonkaPage: React.FC = () => {
     return m;
   }, [visiblePlan, visibleRecords]);
 
-  // 敏思达两页分开勾选、分开导出（apart 模式始终仅操作当前分页）
+  // 敏思达两页分开勾选、分开导出（apart 模式始终仅操作本页签）
   const bag = useMemo(() => computeBag(allUnits, sel, shownMap, moved, tab), [allUnits, moved, sel, shownMap, tab]);
 
   const pgInfo = useMemo(() => {
@@ -515,6 +525,9 @@ export const KonkaPage: React.FC = () => {
     };
   }, [tab, tabRules]);
 
+  const { pickUnits, toggleUnit, togglePageUnits, dropHiddenSelection, hasSelection, exportTargets } =
+    useBoardSelection(currentTabUnits, visibleList, bag);
+
   if (loading && !konkaState) {
     return (
       <div style={{ padding: '72px 0', textAlign: 'center' }}>
@@ -616,26 +629,10 @@ export const KonkaPage: React.FC = () => {
   const noSendReason = tab === 'plan' ? '待发计划还没排车，只可导出排车表' : '';
   const exportName = tab === 'plan' ? '导出排车表' : '导出 Excel';
   const usableCount = bag.usable.length;
-  const exportTargets = usableCount ? bag.usable : visibleList.filter((u) => u.canExport);
   const curFold = foldByTab[tab];
   const allUnfolded = curFold.all === true;
   const blockedWait = bag.blocked.filter((u) => u.canSend).length;
   const blockedNever = bag.blocked.length - blockedWait;
-
-  const pickUnits = (mode: 'ready' | 'all' | 'none') => {
-    if (mode === 'none') {
-      setSel({});
-      setMoved({});
-      return;
-    }
-    setSel((prev) => {
-      const next = { ...prev };
-      visibleList.forEach((u) => {
-        if (u.canExport && (mode === 'all' || u.defaultChecked)) next[u.id] = true;
-      });
-      return next;
-    });
-  };
 
   const planSelCount = planUnits.filter((u) => sel[u.id]).length;
   const recSelCount = recordUnits.filter((u) => sel[u.id]).length;
@@ -846,7 +843,7 @@ export const KonkaPage: React.FC = () => {
       {overviewErr ? <Alert type="error" showIcon message={`群发记录读取失败，暂不能预览。${overviewErr}`} /> : null}
 
       {/* 双分页：待发计划 / 发运记录 */}
-      <div className="btabs" role="tablist">
+      <div className="btabs" role="tablist" aria-label="敏思达业务">
         <button
           type="button"
           role="tab"
@@ -874,7 +871,7 @@ export const KonkaPage: React.FC = () => {
             {recSelCount ? ` · 已勾 ${recSelCount}` : ''}
           </small>
         </button>
-        <span className="s">取一次数，两边各用各的规则，两页分开勾选、分开导出</span>
+        <span className="s">两套规则独立判断，分别勾选和导出</span>
       </div>
 
       {/* 本平台规则（默认单行大字标题 + 竖线分隔，点击展开第二行详细说明） */}
@@ -882,8 +879,7 @@ export const KonkaPage: React.FC = () => {
         <section className="band rules">
           <div className="rh">
             <h2 className="rules-title">
-              本平台规则
-              <span className="rules-scope-tag">{tab === 'plan' ? '还没排车的货' : '已经排了车的货'}</span>
+              本页规则 <small>{tab === 'plan' ? '还没排车的货' : '已经排了车的货'}</small>
             </h2>
             <button
               type="button"
@@ -918,10 +914,7 @@ export const KonkaPage: React.FC = () => {
         </section>
       ) : (
         <section className="band rules slim">
-          <h2 className="rules-title">
-            本平台规则
-            <span className="rules-scope-tag">{tab === 'plan' ? '待发计划' : '发运记录'}</span>
-          </h2>
+          <h2 className="rules-title">本页规则</h2>
           <div className="rule-strip">
             {tabRules.map((r, idx) => (
               <span key={r.id} className="rule-item" title={r.short}>
@@ -954,7 +947,7 @@ export const KonkaPage: React.FC = () => {
         <div className="row">
           <h2>
             筛选查看
-            <small>仅改表格显示，不联网，不影响齐套判断、分群规则和发群</small>
+            <small>本地筛选，筛掉的勾选项不参与导出或群发</small>
           </h2>
           <span className="grow" />
           <Input
@@ -1038,9 +1031,9 @@ export const KonkaPage: React.FC = () => {
       </section>
 
       {/* 使用栏 */}
-      <section ref={useBarRef} className="band use" id="useBar">
+      <SelectionBar>
         <div className="row">
-          <h2>使用</h2>
+          <h2>批量操作</h2>
           <span className="picked">
             {usableCount ? (
               <>
@@ -1053,7 +1046,7 @@ export const KonkaPage: React.FC = () => {
                 )}
               </>
             ) : (
-              '还没有勾选'
+              bag.hidden.length ? '勾选项已被筛除' : '未勾选'
             )}
           </span>
           {!noSendReason ? (
@@ -1062,16 +1055,16 @@ export const KonkaPage: React.FC = () => {
             </Button>
           ) : null}
           <Button size="small" data-a="pickUnits" data-v="all" onClick={() => pickUnits('all')}>
-            全选当前
+            全选筛选结果
           </Button>
           <Button
             size="small"
             data-a="pickUnits"
             data-v="none"
-            disabled={!Object.keys(sel).length}
+            disabled={!hasSelection}
             onClick={() => pickUnits('none')}
           >
-            全部取消
+            清空本页签
           </Button>
           <Button
             size="small"
@@ -1128,7 +1121,7 @@ export const KonkaPage: React.FC = () => {
             loading={!!busy.exporting}
             onClick={() => exportPlatform('konka', { keys: exportKeys(exportTargets) })}
           >
-            {busy.exporting ? '导出中…' : `${exportName} · ${usableCount ? `已选 ${usableCount}` : `当前 ${exportTargets.length}`}`}
+            {busy.exporting ? '导出中…' : `${exportName} · ${usableCount ? `已选 ${usableCount}` : bag.hidden.length ? '无可导出项' : `筛选结果 ${exportTargets.length}`}`}
           </Button>
 
           <Tooltip title={noSendReason || undefined}>
@@ -1148,23 +1141,11 @@ export const KonkaPage: React.FC = () => {
           <div className="row notes">
             {bag.hidden.length ? (
               <span>
-                另有 <b>{bag.hidden.length}</b> {unitWord}已勾但被筛掉，不会导出或发群{' '}
+                {usableCount ? '另有 ' : ''}<b>{bag.hidden.length}</b> {unitWord}已勾但被筛掉，不会导出或发群{' '}
                 <Button
                   size="small"
                   style={{ marginLeft: 6 }}
-                  onClick={() => {
-                    const hiddenIds = new Set(bag.hidden.map((u) => u.id));
-                    setSel((prev) => {
-                      const next = { ...prev };
-                      hiddenIds.forEach((id) => delete next[id]);
-                      return next;
-                    });
-                    setMoved((prev) => {
-                      const next = { ...prev };
-                      hiddenIds.forEach((id) => delete next[id]);
-                      return next;
-                    });
-                  }}
+                  onClick={dropHiddenSelection}
                 >
                   取消这 {bag.hidden.length} {unitWord}勾选
                 </Button>
@@ -1172,7 +1153,7 @@ export const KonkaPage: React.FC = () => {
             ) : null}
             {bag.elsewhere.length ? (
               <span>
-                另一个分页勾了 <b>{bag.elsewhere.length}</b> {unitWord}，这次不带上
+                另一页签勾了 <b>{bag.elsewhere.length}</b> {unitWord}，这次不带上
               </span>
             ) : null}
             {bag.blocked.length && !noSendReason ? (
@@ -1187,7 +1168,7 @@ export const KonkaPage: React.FC = () => {
             ) : null}
           </div>
         ) : null}
-      </section>
+      </SelectionBar>
 
       {/* 主表 + 右侧非模态详情 */}
       <div className={`work${openedUnit ? ' has' : ''}`}>
@@ -1222,38 +1203,8 @@ export const KonkaPage: React.FC = () => {
               drafts={drafts}
               openId={openId}
               fold={curFold}
-              onToggleUnit={(id, checked) => {
-                setSel((prev) => {
-                  const next = { ...prev };
-                  if (checked) next[id] = true;
-                  else delete next[id];
-                  return next;
-                });
-                if (!checked) {
-                  setMoved((prev) => {
-                    const next = { ...prev };
-                    delete next[id];
-                    return next;
-                  });
-                }
-              }}
-              onTogglePage={(ids, checked) => {
-                setSel((prev) => {
-                  const next = { ...prev };
-                  ids.forEach((id) => {
-                    if (checked) next[id] = true;
-                    else delete next[id];
-                  });
-                  return next;
-                });
-                if (!checked) {
-                  setMoved((prev) => {
-                    const next = { ...prev };
-                    ids.forEach((id) => delete next[id]);
-                    return next;
-                  });
-                }
-              }}
+              onToggleUnit={toggleUnit}
+              onTogglePage={togglePageUnits}
               onToggleFoldOne={(id) =>
                 setFoldByTab((prev) => {
                   const cur = prev[tab];

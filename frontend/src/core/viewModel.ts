@@ -273,12 +273,12 @@ export function computeBag(
   const out: SelectionBag = { usable: [], hidden: [], elsewhere: [], send: [], blocked: [], pages: {} };
   units.forEach((u) => {
     if (!selected[u.id]) return;
-    if (!shown[u.id]) {
-      out.hidden.push(u);
-      return;
-    }
     if (onlyPage && u.page !== onlyPage) {
       out.elsewhere.push(u);
+      return;
+    }
+    if (!shown[u.id]) {
+      out.hidden.push(u);
       return;
     }
     out.usable.push(u);

@@ -27,13 +27,13 @@ PAGES = [("安得普通中心", "annto", "normal"), ("芜湖清水", "annto", "q
 OTHERS = ["groups", "tasks", "records", "accounts", "alias", "policy", "bot", "init", "data"]
 # 只做筛选、切换和预览，不提交账号操作或写入接管记录。
 MAINTENANCE_CHECKS = {
-    "groups": [(".grp-bind summary", ".grp-bind:not([open])"), ("[data-a=rtAdd]", "[data-a=rtUndo]"),
+    "groups": [(".grp-bind summary", ".grp-bind[open]"), ("[data-a=rtAdd]", "[data-a=rtUndo]"),
                ("[data-a=rtUndo]", "[data-a=rtSave]:disabled")],
     "tasks": [("[data-a=dpMode][data-v=daily]", "#f-dpTime"), ("[data-a=dpMode][data-v=interval]", "#f-dpEvery")],
     "records": [("[data-a=logFilter][data-v=uncertain]", "[data-a=logGot]"), ("[data-a=logFilter][data-v=all]", "[data-scr=log]")],
     "alias": [("#builtin summary", "#builtin:not([open])"), ("[data-a=ruleNew]", "#rl-name"),
               ("[data-a=ruleCancel]", "#builtin:not([open])")],
-    "policy": [("[data-a=policyPage][data-v=hengan]", "#rule-hg-gate"), ("#rule-hg-gate summary", "#rule-hg-gate:not([open])"),
+    "policy": [("[data-a=policyPage][data-v=hengan]", "#rule-hg-gate"), ("#rule-hg-gate summary", "#rule-hg-gate[open]"),
                ("[data-a=policyPage][data-v=all]", "#rule-annto-ready")],
     "init": [("[data-a=initLook]", "[data-a=initGo]:disabled"), ("[data-a=initBack]", "[data-a=initLook]")],
 }
@@ -145,6 +145,55 @@ def expected_keys(table, tab=""):
     return [k for k in SKELETON if k not in drop]
 
 
+def check_selection(web, problems):
+    """只使用虚构数据和预览，验证跨路由、跨平台和筛选后的有效勾选范围。"""
+    def click(selector):
+        web.js("document.querySelector(%s).click()" % json.dumps(selector))
+
+    def check(expr, message):
+        if not web.js("!!(%s)" % expr):
+            problems.append("勾选范围：" + message)
+
+    def preview(count):
+        click("#useBar .btn-emerald-solid")
+        web.until("document.querySelector('.msg-card')")
+        check("document.querySelectorAll('.msg-card').length === %d" % count, "预览应为 %d 条" % count)
+
+    def back():
+        click("#page .head button")
+        web.until("document.querySelector('.bt tbody tr')")
+
+    unit = "[data-c=unit]"
+    selected = "document.querySelectorAll('[data-c=unit]:checked').length"
+    click(unit)
+    click(".btabs .qingshui")
+    click(unit)
+    click("#useBar .ant-checkbox-wrapper input")
+    preview(1)
+    back()
+    check("document.querySelector('.qingshui[aria-selected=true]') && document.querySelector('#useBar input:checked')",
+          "返回列表后应保留芜湖清水和仅操作本页签")
+    preview(1)
+    web.js("Array.from(document.querySelectorAll('.msg-card button')).find(b => b.textContent.includes('这辆先不发')).click()")
+    back()
+    check(selected + " === 0", "预览排除后不应重新勾选")
+    click(".btabs .normal")
+    check(selected + " === 1", "预览排除不应影响普通中心")
+    click(".nav .plat-hengan")
+    web.until("document.querySelector('.hengan .bt tbody tr')")
+    click(unit)
+    click("[data-a=pickUnits][data-v=none]")
+    click(".nav .plat-annto")
+    web.until("document.querySelector('.normal .bt tbody tr')")
+    check(selected + " === 1", "清空恒安不应影响安得")
+    # 搜索武汉后仍有结果，但已勾选的首车不在结果中。
+    web.js("document.querySelector('#bq').focus()")
+    web.call("Input.insertText", text="武汉")
+    web.until("document.querySelector('#bq').value === '武汉' && document.querySelector('.use .notes')")
+    check("document.querySelector('.bt tbody tr') && document.querySelector('#useBar .btn-emerald-outline:disabled')",
+          "已选车全被筛掉时不得回退到导出其他车")
+
+
 def run(browser_path, shots=""):
     """返回（问题列表，每种情况的测量结果）。"""
     port, problems, seen = free_port(), [], []
@@ -237,6 +286,8 @@ def run(browser_path, shots=""):
                         problems.append("%d 详情%s：%s 的列名或位置和 %s 不一致" % (width, detail, name, PAGES[0][0]))
         # 和用户一样从侧栏切换，等待异步表格就绪，再逐个调整窗口。
         web.size(1440, 900)
+        visit("annto", "document.querySelector('.bt tbody tr')")
+        check_selection(web, problems)
         visit("accounts", "document.querySelector('[data-scr=acc] tbody tr')")
         for view in OTHERS:
             web.js("document.querySelector('.nav [data-v=%s]').click()" % view)

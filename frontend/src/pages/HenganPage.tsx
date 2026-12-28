@@ -1,4 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { SelectionBar } from '../components/SelectionBar';
+import { useBoardSelection } from '../store/useBoardSelection';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Alert, Button, Checkbox, DatePicker, Input, Popover, Segmented, Spin, Tooltip } from 'antd';
 import {
   CloudDownloadOutlined,
@@ -49,13 +51,36 @@ function differs(a?: number | null, b?: number | null): boolean {
 
 function readStoredRulesOpen(): boolean {
   try {
-    return localStorage.getItem('console.rules.v3.hengan') !== 'false';
+    return localStorage.getItem('console.rules.v3.hengan') === 'true';
   } catch {
-    return true;
+    return false;
   }
 }
 
-export const HenganPage: React.FC = () => {
+export function useHenganBoard() {
+  const [srcChecked, setSrcChecked] = useState<Record<string, boolean>>({
+    shandong: true,
+    shangyu: true,
+    wuhu: true,
+  });
+  const [rulesOpen, setRulesOpen] = useState<boolean>(readStoredRulesOpen);
+  const [picked, setPicked] = useState<PickedFacets>({});
+  const [queryText, setQueryText] = useState('');
+  const [page, setPage] = useState(1);
+  const [fold, setFold] = useState<FoldState>({ one: {}, all: null });
+  const [shut, setShut] = useState(false);
+  return {
+    srcChecked, setSrcChecked,
+    rulesOpen, setRulesOpen,
+    picked, setPicked,
+    queryText, setQueryText,
+    page, setPage,
+    fold, setFold,
+    shut, setShut,
+  };
+}
+
+export const HenganPage: React.FC<{ board: ReturnType<typeof useHenganBoard> }> = ({ board }) => {
   const {
     overview,
     overviewErr,
@@ -90,41 +115,24 @@ export const HenganPage: React.FC = () => {
     go,
   } = useAppStore();
 
-  const [srcChecked, setSrcChecked] = useState<Record<string, boolean>>({
-    shandong: true,
-    shangyu: true,
-    wuhu: true,
-  });
-  const [rulesOpen, setRulesOpen] = useState<boolean>(readStoredRulesOpen);
-  const [picked, setPicked] = useState<PickedFacets>({});
-  const [queryText, setQueryText] = useState('');
-  const [page, setPage] = useState(1);
-  const [fold, setFold] = useState<FoldState>({ one: {}, all: null });
-  const [shut, setShut] = useState(false);
+  const {
+    srcChecked, setSrcChecked,
+    rulesOpen, setRulesOpen,
+    picked, setPicked,
+    queryText, setQueryText,
+    page, setPage,
+    fold, setFold,
+    shut, setShut,
+  } = board;
   const [isWide, setIsWide] = useState(() =>
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 1840px)').matches : false,
   );
-
-  const useBarRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     const mq = window.matchMedia('(min-width: 1840px)');
     const onChange = (e: MediaQueryListEvent) => setIsWide(e.matches);
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
-  }, []);
-
-  useEffect(() => {
-    const el = useBarRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    const update = () => document.documentElement.style.setProperty('--use', `${el.offsetHeight}px`);
-    update();
-    const ro = new ResizeObserver(update);
-    ro.observe(el);
-    return () => {
-      ro.disconnect();
-      document.documentElement.style.removeProperty('--use');
-    };
   }, []);
 
   const allUnits = useMemo(() => overview?.units?.hengan || [], [overview]);
@@ -364,6 +372,9 @@ export const HenganPage: React.FC = () => {
     };
   }, [ruleCards]);
 
+  const { pickUnits, toggleUnit, togglePageUnits, dropHiddenSelection, hasSelection, exportTargets } =
+    useBoardSelection(allUnits, visibleList, bag);
+
   if (loading && !henganState) {
     return (
       <div style={{ padding: '72px 0', textAlign: 'center' }}>
@@ -442,24 +453,8 @@ export const HenganPage: React.FC = () => {
   const lateUnits = allUnits.filter((u) => !!u.manual);
   const allUnfolded = fold.all === true;
   const usableCount = bag.usable.length;
-  const exportTargets = usableCount ? bag.usable : visibleList.filter((u) => u.canExport);
   const blockedWait = bag.blocked.filter((u) => u.canSend).length;
   const blockedNever = bag.blocked.length - blockedWait;
-
-  const pickUnits = (mode: 'ready' | 'all' | 'none') => {
-    if (mode === 'none') {
-      setSel({});
-      setMoved({});
-      return;
-    }
-    setSel((prev) => {
-      const next = { ...prev };
-      visibleList.forEach((u) => {
-        if (u.canExport && (mode === 'all' || u.defaultChecked)) next[u.id] = true;
-      });
-      return next;
-    });
-  };
 
   return (
     <div className="bd hengan">
@@ -636,8 +631,7 @@ export const HenganPage: React.FC = () => {
         <section className="band rules">
           <div className="rh">
             <h2 className="rules-title">
-              本平台规则
-              <span className="rules-scope-tag">恒快发 · 每日两次固定推送</span>
+              本平台规则 <small>恒快发 · 每日两次固定推送</small>
             </h2>
             <button
               type="button"
@@ -766,7 +760,7 @@ export const HenganPage: React.FC = () => {
         <div className="row">
           <h2>
             筛选查看
-            <small>仅改表格显示，不联网，不影响齐套判断、分群规则和发群</small>
+            <small>本地筛选，筛掉的勾选项不参与导出或群发</small>
           </h2>
           <span className="grow" />
           <Input
@@ -846,32 +840,32 @@ export const HenganPage: React.FC = () => {
       </section>
 
       {/* 使用栏 */}
-      <section ref={useBarRef} className="band use" id="useBar">
+      <SelectionBar>
         <div className="row">
-          <h2>使用</h2>
+          <h2>批量操作</h2>
           <span className="picked">
             {usableCount ? (
               <>
                 已选 <b>{usableCount}</b> 趟 → <b>{bag.send.length}</b> 条消息
               </>
             ) : (
-              '还没有勾选'
+              bag.hidden.length ? '勾选项已被筛除' : '未勾选'
             )}
           </span>
           <Button size="small" data-a="pickUnits" data-v="ready" onClick={() => pickUnits('ready')}>
             选可发
           </Button>
           <Button size="small" data-a="pickUnits" data-v="all" onClick={() => pickUnits('all')}>
-            全选当前
+            全选筛选结果
           </Button>
           <Button
             size="small"
             data-a="pickUnits"
             data-v="none"
-            disabled={!Object.keys(sel).length}
+            disabled={!hasSelection}
             onClick={() => pickUnits('none')}
           >
-            全部取消
+            清空勾选
           </Button>
           <Button size="small" onClick={() => setFold({ one: {}, all: !allUnfolded })}>
             {allUnfolded ? '收起全部明细' : '展开全部明细'}
@@ -920,7 +914,7 @@ export const HenganPage: React.FC = () => {
             loading={!!busy.exporting}
             onClick={() => exportPlatform('hengan', { keys: exportKeys(exportTargets) })}
           >
-            {busy.exporting ? '导出中…' : `导出 Excel · ${usableCount ? `已选 ${usableCount}` : `当前 ${exportTargets.length}`}`}
+            {busy.exporting ? '导出中…' : `导出 Excel · ${usableCount ? `已选 ${usableCount}` : bag.hidden.length ? '无可导出项' : `筛选结果 ${exportTargets.length}`}`}
           </Button>
 
           <Button
@@ -938,23 +932,11 @@ export const HenganPage: React.FC = () => {
           <div className="row notes">
             {bag.hidden.length ? (
               <span>
-                另有 <b>{bag.hidden.length}</b> 趟已勾但被筛掉，不会导出或发群{' '}
+                {usableCount ? '另有 ' : ''}<b>{bag.hidden.length}</b> 趟已勾但被筛掉，不会导出或发群{' '}
                 <Button
                   size="small"
                   style={{ marginLeft: 6 }}
-                  onClick={() => {
-                    const hiddenIds = new Set(bag.hidden.map((u) => u.id));
-                    setSel((prev) => {
-                      const next = { ...prev };
-                      hiddenIds.forEach((id) => delete next[id]);
-                      return next;
-                    });
-                    setMoved((prev) => {
-                      const next = { ...prev };
-                      hiddenIds.forEach((id) => delete next[id]);
-                      return next;
-                    });
-                  }}
+                  onClick={dropHiddenSelection}
                 >
                   取消这 {bag.hidden.length} 趟勾选
                 </Button>
@@ -972,7 +954,7 @@ export const HenganPage: React.FC = () => {
             ) : null}
           </div>
         ) : null}
-      </section>
+      </SelectionBar>
 
       {/* 主表 + 右侧非模态详情 */}
       <div className={`work${openedUnit ? ' has' : ''}`}>
@@ -1005,38 +987,8 @@ export const HenganPage: React.FC = () => {
               drafts={drafts}
               openId={openId}
               fold={fold}
-              onToggleUnit={(id, checked) => {
-                setSel((prev) => {
-                  const next = { ...prev };
-                  if (checked) next[id] = true;
-                  else delete next[id];
-                  return next;
-                });
-                if (!checked) {
-                  setMoved((prev) => {
-                    const next = { ...prev };
-                    delete next[id];
-                    return next;
-                  });
-                }
-              }}
-              onTogglePage={(ids, checked) => {
-                setSel((prev) => {
-                  const next = { ...prev };
-                  ids.forEach((id) => {
-                    if (checked) next[id] = true;
-                    else delete next[id];
-                  });
-                  return next;
-                });
-                if (!checked) {
-                  setMoved((prev) => {
-                    const next = { ...prev };
-                    ids.forEach((id) => delete next[id]);
-                    return next;
-                  });
-                }
-              }}
+              onToggleUnit={toggleUnit}
+              onTogglePage={togglePageUnits}
               onToggleFoldOne={(id) =>
                 setFold((prev) => {
                   const u = visibleList.find((x) => x.id === id);

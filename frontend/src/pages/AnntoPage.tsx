@@ -1,4 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { SelectionBar } from '../components/SelectionBar';
+import { useBoardSelection } from '../store/useBoardSelection';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Alert, Button, Checkbox, DatePicker, Input, Popover, Segmented, Spin, Tooltip } from 'antd';
 import {
   CloudDownloadOutlined,
@@ -70,13 +72,39 @@ function siteKey(site?: string): string {
 
 function readStoredRulesOpen(): boolean {
   try {
-    return localStorage.getItem('console.rules.v3.annto') !== 'false';
+    return localStorage.getItem('console.rules.v3.annto') === 'true';
   } catch {
-    return true;
+    return false;
   }
 }
 
-export const AnntoPage: React.FC = () => {
+export function useAnntoBoard() {
+  const [tab, setTab] = useState<AnntoTab>('normal');
+  const [srcChecked, setSrcChecked] = useState<Record<string, boolean>>({ main: true, zhilian: true });
+  const [rulesOpen, setRulesOpen] = useState<boolean>(readStoredRulesOpen);
+  const [pickedByTab, setPickedByTab] = useState<Record<AnntoTab, PickedFacets>>({ normal: {}, qingshui: {} });
+  const [queryByTab, setQueryByTab] = useState<Record<AnntoTab, string>>({ normal: '', qingshui: '' });
+  const [pageByTab, setPageByTab] = useState<Record<AnntoTab, number>>({ normal: 1, qingshui: 1 });
+  const [foldByTab, setFoldByTab] = useState<Record<AnntoTab, FoldState>>({
+    normal: { one: {}, all: null },
+    qingshui: { one: {}, all: null },
+  });
+  const [onlyCurrentTab, setOnlyCurrentTab] = useState(false);
+  const [shut, setShut] = useState(false);
+  return {
+    tab, setTab,
+    srcChecked, setSrcChecked,
+    rulesOpen, setRulesOpen,
+    pickedByTab, setPickedByTab,
+    queryByTab, setQueryByTab,
+    pageByTab, setPageByTab,
+    foldByTab, setFoldByTab,
+    onlyCurrentTab, setOnlyCurrentTab,
+    shut, setShut,
+  };
+}
+
+export const AnntoPage: React.FC<{ board: ReturnType<typeof useAnntoBoard> }> = ({ board }) => {
   const {
     overview,
     overviewErr,
@@ -111,42 +139,26 @@ export const AnntoPage: React.FC = () => {
     go,
   } = useAppStore();
 
-  const [tab, setTab] = useState<AnntoTab>('normal');
-  const [srcChecked, setSrcChecked] = useState<Record<string, boolean>>({ main: true, zhilian: true });
-  const [rulesOpen, setRulesOpen] = useState<boolean>(readStoredRulesOpen);
-  const [pickedByTab, setPickedByTab] = useState<Record<AnntoTab, PickedFacets>>({ normal: {}, qingshui: {} });
-  const [queryByTab, setQueryByTab] = useState<Record<AnntoTab, string>>({ normal: '', qingshui: '' });
-  const [pageByTab, setPageByTab] = useState<Record<AnntoTab, number>>({ normal: 1, qingshui: 1 });
-  const [foldByTab, setFoldByTab] = useState<Record<AnntoTab, FoldState>>({
-    normal: { one: {}, all: null },
-    qingshui: { one: {}, all: null },
-  });
-  const [onlyCurrentTab, setOnlyCurrentTab] = useState(false);
-  const [shut, setShut] = useState(false);
+  const {
+    tab, setTab,
+    srcChecked, setSrcChecked,
+    rulesOpen, setRulesOpen,
+    pickedByTab, setPickedByTab,
+    queryByTab, setQueryByTab,
+    pageByTab, setPageByTab,
+    foldByTab, setFoldByTab,
+    onlyCurrentTab, setOnlyCurrentTab,
+    shut, setShut,
+  } = board;
   const [isWide, setIsWide] = useState(() =>
     typeof window !== 'undefined' ? window.matchMedia('(min-width: 1840px)').matches : false,
   );
-
-  const useBarRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     const mq = window.matchMedia('(min-width: 1840px)');
     const onChange = (e: MediaQueryListEvent) => setIsWide(e.matches);
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
-  }, []);
-
-  useEffect(() => {
-    const el = useBarRef.current;
-    if (!el || typeof ResizeObserver === 'undefined') return;
-    const update = () => document.documentElement.style.setProperty('--use', `${el.offsetHeight}px`);
-    update();
-    const ro = new ResizeObserver(update);
-    ro.observe(el);
-    return () => {
-      ro.disconnect();
-      document.documentElement.style.removeProperty('--use');
-    };
   }, []);
 
   const allUnits = useMemo(() => overview?.units?.annto || [], [overview]);
@@ -509,6 +521,9 @@ export const AnntoPage: React.FC = () => {
     };
   }, [tab, tabRules]);
 
+  const { pickUnits, toggleUnit, togglePageUnits, dropHiddenSelection, hasSelection, exportTargets } =
+    useBoardSelection(onlyCurrentTab ? currentTabUnits : allUnits, visibleList, bag);
+
   if (loading && !anntoState) {
     return (
       <div style={{ padding: '72px 0', textAlign: 'center' }}>
@@ -621,74 +636,10 @@ export const AnntoPage: React.FC = () => {
   };
 
   // Selection bag actions
-  const pickUnits = (mode: 'ready' | 'all' | 'none') => {
-    if (mode === 'none') {
-      setSel({});
-      setMoved({});
-      return;
-    }
-    setSel((prev) => {
-      const next = { ...prev };
-      visibleList.forEach((u) => {
-        if (u.canExport && (mode === 'all' || u.defaultChecked)) next[u.id] = true;
-      });
-      return next;
-    });
-  };
-
-  const toggleUnit = (id: string, checked: boolean) => {
-    setSel((prev) => {
-      const next = { ...prev };
-      if (checked) next[id] = true;
-      else delete next[id];
-      return next;
-    });
-    if (!checked) {
-      setMoved((prev) => {
-        const next = { ...prev };
-        delete next[id];
-        return next;
-      });
-    }
-  };
-
-  const togglePageUnits = (ids: string[], checked: boolean) => {
-    setSel((prev) => {
-      const next = { ...prev };
-      ids.forEach((id) => {
-        if (checked) next[id] = true;
-        else delete next[id];
-      });
-      return next;
-    });
-    if (!checked) {
-      setMoved((prev) => {
-        const next = { ...prev };
-        ids.forEach((id) => delete next[id]);
-        return next;
-      });
-    }
-  };
-
-  const dropHiddenSelection = () => {
-    const hiddenIds = new Set(bag.hidden.map((u) => u.id));
-    setSel((prev) => {
-      const next = { ...prev };
-      hiddenIds.forEach((id) => delete next[id]);
-      return next;
-    });
-    setMoved((prev) => {
-      const next = { ...prev };
-      hiddenIds.forEach((id) => delete next[id]);
-      return next;
-    });
-  };
-
   const curFold = foldByTab[tab];
   const allUnfolded = curFold.all === true;
 
   const usableCount = bag.usable.length;
-  const exportTargets = usableCount ? bag.usable : visibleList.filter((u) => u.canExport);
   const bagParts = [
     bag.pages.normal ? { name: '普通中心', n: bag.pages.normal } : null,
     bag.pages.qingshui ? { name: '芜湖清水', n: bag.pages.qingshui } : null,
@@ -901,7 +852,7 @@ export const AnntoPage: React.FC = () => {
       {overviewErr ? <Alert type="error" showIcon message={`群发记录读取失败，暂不能预览。${overviewErr}`} /> : null}
 
       {/* 双分页：普通中心 / 芜湖清水 */}
-      <div className="btabs" role="tablist">
+      <div className="btabs" role="tablist" aria-label="安得中心">
         <button
           type="button"
           role="tab"
@@ -922,7 +873,7 @@ export const AnntoPage: React.FC = () => {
           芜湖清水
           <small>{tabMeta(qingshuiUnits)}</small>
         </button>
-        <span className="s">取一次数，两边各用各的规则，勾选合并计算</span>
+        <span className="s">{onlyCurrentTab ? '仅处理本页签的勾选' : '两套规则独立判断，勾选合并处理'}</span>
       </div>
 
       {/* 本平台规则（默认单行大字标题 + 竖线分隔，点击展开第二行详细说明） */}
@@ -930,8 +881,8 @@ export const AnntoPage: React.FC = () => {
         <section className="band rules">
           <div className="rh">
             <h2 className="rules-title">
-              本平台规则
-              {tab === 'qingshui' ? <span className="rules-scope-tag">只用于{driverSites.join('、')}</span> : null}
+              本页规则
+              {tab === 'qingshui' ? <small>只用于{driverSites.join('、')}</small> : null}
             </h2>
             <button
               type="button"
@@ -967,10 +918,7 @@ export const AnntoPage: React.FC = () => {
         </section>
       ) : (
         <section className="band rules slim">
-          <h2 className="rules-title">
-            本平台规则
-            {tab === 'qingshui' ? <span className="rules-scope-tag">芜湖清水</span> : null}
-          </h2>
+          <h2 className="rules-title">本页规则</h2>
           <div className="rule-strip">
             {tabRules.map((r, idx) => (
               <span key={r.id} className="rule-item" title={r.short}>
@@ -1003,7 +951,7 @@ export const AnntoPage: React.FC = () => {
         <div className="row">
           <h2>
             筛选查看
-            <small>仅改表格显示，不联网，不影响齐套判断、分群规则和发群</small>
+            <small>本地筛选，筛掉的勾选项不参与导出或群发</small>
           </h2>
           <span className="grow" />
           <Input
@@ -1091,9 +1039,9 @@ export const AnntoPage: React.FC = () => {
       </section>
 
       {/* 使用栏（吸顶操作条） */}
-      <section ref={useBarRef} className="band use" id="useBar">
+      <SelectionBar>
         <div className="row">
-          <h2>使用</h2>
+          <h2>批量操作</h2>
           <span className="picked">
             {usableCount ? (
               <>
@@ -1107,30 +1055,30 @@ export const AnntoPage: React.FC = () => {
                 → <b>{bag.send.length}</b> 条消息
               </>
             ) : (
-              '还没有勾选'
+              bag.hidden.length ? '勾选项已被筛除' : '未勾选'
             )}
           </span>
           <Button size="small" data-a="pickUnits" data-v="ready" onClick={() => pickUnits('ready')}>
             选可发
           </Button>
           <Button size="small" data-a="pickUnits" data-v="all" onClick={() => pickUnits('all')}>
-            全选当前
+            全选筛选结果
           </Button>
           <Button
             size="small"
             data-a="pickUnits"
             data-v="none"
-            disabled={!Object.keys(sel).length}
+            disabled={!hasSelection}
             onClick={() => pickUnits('none')}
           >
-            全部取消
+            {onlyCurrentTab ? '清空本页签' : '清空两页签'}
           </Button>
           <Checkbox
             checked={onlyCurrentTab}
             style={{ fontSize: 12, color: '#475569', whiteSpace: 'nowrap', flex: 'none' }}
             onChange={(e) => setOnlyCurrentTab(e.target.checked)}
           >
-            仅操作当前分页
+            仅操作本页签
           </Checkbox>
           <Button
             size="small"
@@ -1192,7 +1140,7 @@ export const AnntoPage: React.FC = () => {
             loading={!!busy.exporting}
             onClick={() => exportAnnto({ keys: exportKeys(exportTargets) })}
           >
-            {busy.exporting ? '导出中…' : `导出 Excel · ${usableCount ? `已选 ${usableCount}` : `当前 ${exportTargets.length}`}`}
+            {busy.exporting ? '导出中…' : `导出 Excel · ${usableCount ? `已选 ${usableCount}` : bag.hidden.length ? '无可导出项' : `筛选结果 ${exportTargets.length}`}`}
           </Button>
 
           <Button
@@ -1210,7 +1158,7 @@ export const AnntoPage: React.FC = () => {
           <div className="row notes">
             {bag.hidden.length ? (
               <span>
-                另有 <b>{bag.hidden.length}</b> 车已勾但被筛掉，不会导出或发群{' '}
+                {usableCount ? '另有 ' : ''}<b>{bag.hidden.length}</b> 车已勾但被筛掉，不会导出或发群{' '}
                 <Button size="small" style={{ marginLeft: 6 }} onClick={dropHiddenSelection}>
                   取消这 {bag.hidden.length} 车勾选
                 </Button>
@@ -1218,7 +1166,7 @@ export const AnntoPage: React.FC = () => {
             ) : null}
             {bag.elsewhere.length ? (
               <span>
-                另一个分页勾了 <b>{bag.elsewhere.length}</b> 车，这次不带上
+                另一页签勾了 <b>{bag.elsewhere.length}</b> 车，这次不带上
               </span>
             ) : null}
             {bag.blocked.length ? (
@@ -1233,7 +1181,7 @@ export const AnntoPage: React.FC = () => {
             ) : null}
           </div>
         ) : null}
-      </section>
+      </SelectionBar>
 
       {/* 主表 + 右侧非模态详情 */}
       <div className={`work${openedUnit ? ' has' : ''}`}>

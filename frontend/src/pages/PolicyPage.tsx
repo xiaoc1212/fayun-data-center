@@ -72,7 +72,7 @@ export const PolicyPage: React.FC = () => {
               <span />
             </div>
             {rows.map((r) => (
-              <details key={r.id} className="rule-row" id={`rule-${r.id}`} open>
+              <details key={r.id} className="rule-row" id={`rule-${r.id}`}>
                 <summary>
                   <b>{r.title}</b>
                   <span>{r.short}</span>

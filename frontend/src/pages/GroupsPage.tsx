@@ -294,7 +294,7 @@ export const GroupsPage: React.FC = () => {
                       <Checkbox checked={r.isDefault} onChange={(e) => updateRoute(i, { isDefault: e.target.checked })}>
                         没单独选到的，默认发这里
                       </Checkbox>
-                      <details className="grp-bind" id={`binding-${i}`} open>
+                      <details className="grp-bind" id={`binding-${i}`}>
                         <summary>群绑定与自定义词</summary>
                         <div className="grp-bind-in">
                           <div className="row">

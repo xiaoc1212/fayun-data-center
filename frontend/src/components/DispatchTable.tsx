@@ -107,13 +107,19 @@ export const DispatchTable: React.FC<DispatchTableProps> = ({
               const style = c.width ? ({ '--w': `${c.width}px` } as React.CSSProperties) : undefined;
 
               return (
-                <th key={c.key} scope="col" className={cls} style={style}>
+                <th key={c.key} scope="col"
+                  title={[titleText, cap, ruleNo && '对应规则 ' + ruleNo].filter(Boolean).join(' · ')}
+                  className={cls} style={style}>
                   {c.key === 'pick' ? (
                     <label>
                       <input
                         type="checkbox"
                         data-c="unitPage"
                         aria-label="全选本页"
+                        title="仅勾选或取消本页可选项"
+                        ref={(el) => {
+                          if (el) el.indeterminate = !allPageChecked && exportableRows.some((u) => sel[u.id]);
+                        }}
                         checked={allPageChecked}
                         disabled={!exportableRows.length}
                         onChange={(ev) =>
@@ -126,7 +132,6 @@ export const DispatchTable: React.FC<DispatchTableProps> = ({
                     </label>
                   ) : (
                     <>
-                      {ruleNo ? <em title={`对应上面规则 ${ruleNo}`}>{ruleNo}</em> : null}
                       {titleText}
                       {cap ? <small>{cap}</small> : null}
                     </>
@@ -205,8 +210,7 @@ export const DispatchTable: React.FC<DispatchTableProps> = ({
                     </div>
                     <div className="s">
                       <span className="el only-m" title={[u.account, groupName].filter(Boolean).join(' · ')}>
-                        <MiniBadge text={u.account} variant="acc" />
-                        {groupName}
+                        {[u.account, groupName].filter(Boolean).join(' · ')}
                       </span>
                     </div>
                   </>

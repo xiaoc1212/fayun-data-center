@@ -388,6 +388,7 @@ export interface PreviewCard {
   edited?: boolean;
   chatId?: string;
   unitId?: string;
+  unitIds?: string[];
   base?: string;
   merged?: boolean;
   early?: boolean;

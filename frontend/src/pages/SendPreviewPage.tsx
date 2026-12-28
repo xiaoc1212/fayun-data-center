@@ -28,6 +28,7 @@ export const SendPreviewPage: React.FC = () => {
   const {
     confirm,
     setConfirm,
+    clearSelection,
     overview,
     drafts,
     setDrafts,
@@ -100,6 +101,8 @@ export const SendPreviewPage: React.FC = () => {
   };
 
   const dropCard = (gi: number, ci: number) => {
+    const card = confirm.groups[gi].cards[ci];
+    clearSelection(card.unitIds ?? (card.unitId ? [card.unitId] : []));
     setConfirm((prev) => {
       if (!prev) return prev;
       const groups = prev.groups
@@ -107,7 +110,7 @@ export const SendPreviewPage: React.FC = () => {
           gIdx !== gi ? g : { ...g, cards: g.cards.filter((_, cIdx) => cIdx !== ci) },
         )
         .filter((g) => g.cards.length > 0);
-      return { ...prev, groups };
+      return { ...prev, groups, ack: false };
     });
   };
 

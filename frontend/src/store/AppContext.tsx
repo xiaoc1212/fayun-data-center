@@ -76,6 +76,7 @@ interface AppContextValue {
   dirtyRange: Record<PlatformKey, boolean>;
   setDateRange: (p: PlatformKey, from: string, to: string) => void;
   sel: Record<string, boolean>;
+  clearSelection: (ids: string[]) => void;
   setSel: React.Dispatch<React.SetStateAction<Record<string, boolean>>>;
   moved: Record<string, string>;
   setMoved: React.Dispatch<React.SetStateAction<Record<string, string>>>;
@@ -194,6 +195,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [sel, setSel] = useState<Record<string, boolean>>({});
   const [moved, setMoved] = useState<Record<string, string>>({});
+  const clearSelection = useCallback((ids: string[]) => {
+    function remove<T>(prev: Record<string, T>) {
+      const next = { ...prev };
+      ids.forEach((id) => delete next[id]);
+      return next;
+    }
+    setSel(remove);
+    setMoved(remove);
+  }, []);
   const [drafts, setDrafts] = useState<Record<string, DraftRecord>>({});
   const [lostDrafts, setLostDrafts] = useState<Record<string, string>>({});
   const [openId, setOpenId] = useState('');
@@ -1104,8 +1114,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (platform === 'annto') setAnntoState({ empty: true });
         if (platform === 'hengan') setHenganState({ empty: true });
         if (platform === 'konka') setKonkaState({ empty: true });
-        setSel({});
-        setMoved({});
+        clearSelection((overviewRef.current?.units?.[platform] || []).map((u) => u.id));
         setOpenId('');
         message.success('已清空当前展示数据');
       } else {
@@ -1113,7 +1122,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       await refresh();
     },
-    [message, refresh],
+    [clearSelection, message, refresh],
   );
 
   const openLocalPath = useCallback(
@@ -1135,15 +1144,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const d = bg ? await apiRequest('/api/v2/sync-bg-state', {}) : { ok: true };
     setBusyFlag('sync', false);
     if (d.ok) {
-      setSel({});
-      setMoved({});
+      clearSelection((overviewRef.current?.units?.annto || []).map((u) => u.id));
       setOpenId('');
       message.success('已换成最新结果。');
     } else {
       message.error(d.message || '同步失败');
     }
     await refresh();
-  }, [message, refresh, setBusyFlag]);
+  }, [clearSelection, message, refresh, setBusyFlag]);
 
   const cancelJobs = useCallback(
     async (scope = '') => {
@@ -1183,13 +1191,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const enrichedGroups: PreviewGroup[] = (d.groups || []).map((g) => ({
         ...g,
         cards: (g.cards || []).map((c) => {
-          const u = picked.find((x) => x.keys.includes(c.primaryKey));
+          const keys = new Set([c.primaryKey, ...c.keys]);
+          const matched = picked.filter((x) => x.keys.some((key) => keys.has(key)));
+          const u = matched.find((x) => x.keys.includes(c.primaryKey)) ?? matched[0];
           const unitId = u?.id || '';
           const base = c.text || '';
           return {
             ...c,
             chatId: g.chatId,
             unitId,
+            unitIds: matched.map((x) => x.id),
             base,
             merged: c.keys.length > 1,
             text: draftsRef.current[unitId] ? draftsRef.current[unitId].text : base,
@@ -1339,6 +1350,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         dirtyRange,
         setDateRange,
         sel,
+        clearSelection,
         setSel,
         moved,
         setMoved,
