@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 """页面检查：用虚构数据打开安得两页、恒安页和敏思达两页，在四种屏宽下量列、找截断、对用词。
+另对九个维护页测六种尺寸，检查侧栏、图标与常用交互。
 
 用法：python tests/page_check.py [--shots 目录]
 - 用本机的 Edge 或 Chrome 无界面运行，自带独立临时目录，不碰日常使用的浏览器；
@@ -24,6 +25,18 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 WIDTHS = [(1366, 768), (1440, 900), (1920, 1080), (2560, 1440)]
 PAGES = [("安得普通中心", "annto", "normal"), ("芜湖清水", "annto", "qingshui"), ("恒安", "hengan", ""), ("敏思达待发计划", "konka", "plan"), ("敏思达发运记录", "konka", "records")]
 OTHERS = ["groups", "tasks", "records", "accounts", "alias", "policy", "bot", "init", "data"]
+# 只做筛选、切换和预览，不提交账号操作或写入接管记录。
+MAINTENANCE_CHECKS = {
+    "groups": [(".grp-bind summary", ".grp-bind[open]"), ("[data-a=rtAdd]", "[data-a=rtUndo]"),
+               ("[data-a=rtUndo]", "[data-a=rtSave]:disabled")],
+    "tasks": [("[data-a=dpMode][data-v=daily]", "#f-dpTime"), ("[data-a=dpMode][data-v=interval]", "#f-dpEvery")],
+    "records": [("[data-a=logFilter][data-v=uncertain]", "[data-a=logGot]"), ("[data-a=logFilter][data-v=all]", "[data-scr=log]")],
+    "alias": [("#builtin summary", "#builtin:not([open])"), ("[data-a=ruleNew]", "#rl-name"),
+              ("[data-a=ruleCancel]", "#builtin:not([open])")],
+    "policy": [("[data-a=policyPage][data-v=hengan]", "#rule-hg-gate"), ("#rule-hg-gate summary", "#rule-hg-gate[open]"),
+               ("[data-a=policyPage][data-v=all]", "#rule-annto-ready")],
+    "init": [("[data-a=initLook]", "[data-a=initGo]:disabled"), ("[data-a=initBack]", "[data-a=initLook]")],
+}
 SKELETON = ["pick", "code", "time", "status", "whole", "plate", "basis", "driver", "from", "account", "group", "to", "qty", "volume", "gross", "no"]
 WIDE_ONLY, FOLDED = {"account", "group"}, {"whole", "basis", "gross", "no"}
 OWN_NAME = {"basis", "qty", "no"}                 # 只有这三列的名称可以随平台不同
@@ -222,16 +235,26 @@ def run(browser_path, shots=""):
                     wide = lambda x: [w for k, w in zip(x["keys"], x["widths"]) if k not in gone | {"to"}]
                     if (m["left"] != first["left"] if not gone else wide(m) != wide(first)) or not same:
                         problems.append("%d 详情%s：%s 的列名或位置和 %s 不一致" % (width, detail, name, PAGES[0][0]))
+        # 和用户一样从侧栏切换，等待异步表格就绪，再逐个调整窗口。
         web.size(1440, 900)
+        visit("accounts", "document.querySelector('[data-scr=acc] tbody tr')")
         for view in OTHERS:
-            visit(view, "!document.getElementById('page').innerText.includes('正在读取')")
+            web.js("document.querySelector('.nav [data-v=%s]').click()" % view)
+            web.until("document.querySelector('#page[data-view=%s] .scard')" % view)
             words = web.js("pageProbe.oldWords()")
             if words:
                 problems.append("%s 页出现旧叫法：%s" % (view, "、".join(words)))
-            if web.js("document.documentElement.scrollWidth - innerWidth") > 0:
-                problems.append("%s 页横向溢出" % view)
-            if shots:
-                web.shot(os.path.join(shots, "其他_%s.png" % view))
+            for width, height in WIDTHS + [(1536, 768), (390, 844)]:
+                web.size(width, height)
+                for message in web.js("pageProbe.management()"):
+                    problems.append("%d %s：%s" % (width, view, message))
+                if shots:
+                    web.shot(os.path.join(shots, "%d_其他_%s.png" % (width, view)))
+            web.size(1440, 900)
+            for action, result in MAINTENANCE_CHECKS.get(view, []):
+                web.js("document.querySelector('%s').click()" % action)
+                if not web.js("!!document.querySelector('%s')" % result):
+                    problems.append("%s 操作 %s 后缺少 %s" % (view, action, result))
     finally:
         if web:
             web.close()

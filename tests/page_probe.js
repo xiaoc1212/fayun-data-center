@@ -74,6 +74,21 @@ window.pageProbe = (function () {
     var text = document.body.innerText + " " + all("[title],[placeholder],[aria-label]").map(function (x) { return [x.title, x.placeholder, x.getAttribute("aria-label")].join(" "); }).join(" ");
     return OLD.filter(function (w) { return text.indexOf(w) >= 0; }).concat(text.match(/\btest_\w+/g) || []);
   }
-  return { layout: layout, facets: facets, oldWords: oldWords };
+  // 维护页的内容允许在表格内滚动。导航、图标和页头不能依赖整页溢出检查。
+  function management() {
+    var bad = [], nav = document.querySelector(".nav-links");
+    if (!nav || nav.scrollWidth > nav.clientWidth) bad.push("导航横向溢出");
+    if (document.documentElement.scrollWidth > innerWidth) bad.push("整页横向溢出");
+    if (all("#page h1").length !== 1) bad.push("缺少唯一页标题");
+    all(".nav .sec,.nv,.nv-lbl,.mode,.management .sec-hd,.management .page-head").forEach(function (el) {
+      if (!shown(el)) return;
+      if (el.scrollWidth > el.clientWidth + 1 || el.scrollHeight > el.clientHeight + 1) bad.push("文字裁切 " + el.innerText.slice(0, 15));
+    });
+    all("#page svg").forEach(function (icon) {
+      if (icon.clientHeight > 32 || icon.clientWidth > 32) bad.push("辅助图标过大");
+    });
+    return bad;
+  }
+  return { layout: layout, facets: facets, oldWords: oldWords, management: management };
 })();
 true;

@@ -12,24 +12,19 @@
 
 <nav class="nav" aria-label="主导航">
   <div class="brand">
-    <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 3 7.5 12 12l9-4.5Z"/><path d="M3 12.5 12 17l9-4.5"/><path d="M3 17.5 12 22l9-4.5"/></svg></span>
-    <span class="brand-txt"><b>发运数据中心</b><small>三平台调度工作台</small></span>
+    <svg class="brand-mark" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h16v15H3zM19 13h6l4 6v4H19M4 13h9M4 17h6"/><g fill="#14273e"><circle cx="9" cy="24" r="3"/><circle cx="24" cy="24" r="3"/></g></svg>
+    <b>发运数据中心</b>
   </div>
+  <div class="nav-links">
   <div class="sec first"><span>数据平台</span></div>
-  <button class="nv site p-annto" data-a="go" data-v="annto">
-    <span class="site-hd"><span class="site-dot" aria-hidden="true"></span><b>安得</b><span class="pill warn" id="pillAnnto" hidden></span></span>
-    <span class="site-sub">数字化运营平台</span>
-    <span class="site-url">el.annto.com</span>
+  <button class="nv site" data-a="go" data-v="annto" title="数字化运营平台 · el.annto.com">
+    <b>安得</b><small>数字化运营平台</small><span class="pill" id="pillAnnto" hidden></span>
   </button>
-  <button class="nv site p-hengan" data-a="go" data-v="hengan">
-    <span class="site-hd"><span class="site-dot" aria-hidden="true"></span><b>恒安</b><span class="pill warn" id="pillHengan" hidden></span></span>
-    <span class="site-sub">恒快发</span>
-    <span class="site-url">hkf.hengan.com</span>
+  <button class="nv site" data-a="go" data-v="hengan" title="恒快发 · hkf.hengan.com">
+    <b>恒安</b><small>恒快发</small><span class="pill" id="pillHengan" hidden></span>
   </button>
-  <button class="nv site p-konka" data-a="go" data-v="konka">
-    <span class="site-hd"><span class="site-dot" aria-hidden="true"></span><b>敏思达</b><span class="pill warn" id="pillKonka" hidden></span></span>
-    <span class="site-sub">康佳 / 新飞</span>
-    <span class="site-url">tms.konka.com</span>
+  <button class="nv site" data-a="go" data-v="konka" title="康佳 / 新飞 · tms.konka.com">
+    <b>敏思达</b><small>康佳 / 新飞</small><span class="pill" id="pillKonka" hidden></span>
   </button>
   <div class="sec"><span>发群与任务</span></div>
   <button class="nv" data-a="go" data-v="groups"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4"/><path d="m15.4 6.5-6.8 4"/></svg><span class="nv-lbl">分群与模拟</span></button>
@@ -42,6 +37,7 @@
   <button class="nv" data-a="go" data-v="bot"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="8" width="18" height="12" rx="3"/><path d="M12 8V4"/><circle cx="12" cy="3" r="1"/><circle cx="9" cy="14" r="1"/><circle cx="15" cy="14" r="1"/></svg><span class="nv-lbl">机器人与口令</span></button>
   <button class="nv" data-a="go" data-v="init"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><path d="M4 22v-7"/></svg><span class="nv-lbl">首次接管</span></button>
   <button class="nv" data-a="go" data-v="data"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4.03 3 9 3s9-1.34 9-3"/></svg><span class="nv-lbl">备份与迁移</span></button>
+  </div>
   <div class="mode" id="modeBox" hidden></div>
 </nav>
 
