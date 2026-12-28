@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Spin } from 'antd';
-import { SafetyCertificateOutlined } from '@ant-design/icons';
+import { BulbOutlined, SafetyCertificateOutlined } from '@ant-design/icons';
 import { useAppStore } from '../store/AppContext';
 import { ChoicesTabs, PageHead, SectionHead } from '../components/MaintUI';
 
@@ -59,22 +59,31 @@ export const PolicyPage: React.FC = () => {
         const rows = rules.filter((r) => r.page === key);
         const sameScope = rows.length > 0 && rows.every((r) => r.scope === rows[0].scope) ? rows[0].scope : '';
         return (
-          <section key={key} className="scard policy-block">
+          <section key={key} className={`scard policy-block policy-${key}`}>
             <SectionHead
               icon={<SafetyCertificateOutlined />}
               title={label}
-              sub={sameScope ? `适用于${sameScope}` : undefined}
+              sub={sameScope ? `${rows.length} 条规则 · 适用于${sameScope}` : `${rows.length} 条规则`}
             />
+            <div className="policy-head-row" aria-hidden="true">
+              <span>规则名称</span>
+              <span>条件与处理方式</span>
+              <span style={{ textAlign: 'right' }}>{sameScope ? '' : '适用范围'}</span>
+              <span />
+            </div>
             {rows.map((r) => (
-              <details key={r.id} className="rule-row" id={`rule-${r.id}`}>
+              <details key={r.id} className="rule-row" id={`rule-${r.id}`} open>
                 <summary>
                   <b>{r.title}</b>
                   <span>{r.short}</span>
                   <small>{sameScope ? '' : r.scope}</small>
                 </summary>
-                <p>
-                  <b>原因</b>
-                  {r.why}
+                <p className="rule-why-bar">
+                  <span className="why-tag">
+                    <BulbOutlined /> 原因
+                  </span>
+                  <span className="act-sep" aria-hidden="true">|</span>
+                  <span>{r.why}</span>
                 </p>
               </details>
             ))}

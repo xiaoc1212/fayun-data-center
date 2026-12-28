@@ -31,7 +31,7 @@ export const AliasPage: React.FC = () => {
     reloadRules,
   } = useAppStore();
 
-  const [editing, setEditing] = useState<CustomRuleItem | null>(null);
+  const [editing, setEditing] = useState<CustomRuleItem | null>(() => emptyRule(''));
   const [preview, setPreview] = useState<RulePreviewResponse | null>(null);
 
   useEffect(() => {
@@ -157,7 +157,7 @@ export const AliasPage: React.FC = () => {
                       <span className={`st ${x.enabled ? 'sent' : ''}`}>{x.enabled ? '在用' : '停用'}</span>
                     </td>
                     <td>
-                      <div className="row" style={{ gap: '4px 12px' }}>
+                      <div className="row" style={{ gap: '4px 8px' }}>
                         <Button
                           type="link"
                           size="small"
@@ -169,9 +169,11 @@ export const AliasPage: React.FC = () => {
                         >
                           修改
                         </Button>
+                        <span className="act-sep" aria-hidden="true">|</span>
                         <Button type="link" size="small" style={{ padding: 0 }} onClick={() => handleToggleRule(x)}>
                           {x.enabled ? '停用' : '启用'}
                         </Button>
+                        <span className="act-sep" aria-hidden="true">|</span>
                         <Button type="link" danger size="small" style={{ padding: 0 }} onClick={() => handleDeleteRule(x)}>
                           删除
                         </Button>
@@ -235,6 +237,8 @@ export const AliasPage: React.FC = () => {
                   </div>
                 </div>
               </div>
+
+              <div className="rule-flow-arrow" aria-hidden="true">→</div>
 
               <div className="rule-then">
                 <div className="rule-step">

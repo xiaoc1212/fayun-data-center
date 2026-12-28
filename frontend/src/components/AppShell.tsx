@@ -6,6 +6,7 @@ import {
   DatabaseOutlined,
   FileTextOutlined,
   FlagOutlined,
+  HddOutlined,
   RobotOutlined,
   SafetyCertificateOutlined,
   TagOutlined,
@@ -25,9 +26,9 @@ interface NavMeta {
 }
 
 const PLATFORM_NAVS: NavMeta[] = [
-  { key: 'annto', label: '安得', sub: '数字化运营平台', domain: '数字化运营平台 · el.annto.com' },
-  { key: 'hengan', label: '恒安', sub: '恒快发', domain: '恒快发 · hkf.hengan.com' },
-  { key: 'konka', label: '敏思达', sub: '康佳 / 新飞', domain: '康佳 / 新飞 · tms.konka.com' },
+  { key: 'annto', label: '安得', sub: '数字化运营平台', domain: '数字化运营平台 · el.annto.com', icon: <HddOutlined /> },
+  { key: 'hengan', label: '恒安', sub: '恒快发', domain: '恒快发 · hkf.hengan.com', icon: <HddOutlined /> },
+  { key: 'konka', label: '敏思达', sub: '康佳 / 新飞', domain: '康佳 / 新飞 · tms.konka.com', icon: <HddOutlined /> },
 ];
 
 const TASK_NAVS: NavMeta[] = [
@@ -117,15 +118,17 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               <button
                 key={item.key}
                 type="button"
-                className="nv site"
+                className={`nv site plat-${item.key}`}
                 data-v={item.key}
                 title={item.domain}
                 aria-current={currentNav === item.key ? 'page' : undefined}
                 onClick={() => go(item.key)}
               >
-                <b>{item.label}</b>
+                <span className="ic plat-ic">{item.icon}</span>
+                <span className="nv-lbl">
+                  <b>{item.label}</b>
+                </span>
                 {badge ? <span className="pill">{badge}</span> : null}
-                <small>{item.sub}</small>
               </button>
             );
           })}

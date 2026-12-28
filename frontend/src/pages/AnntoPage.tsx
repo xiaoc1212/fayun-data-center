@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Button, Checkbox, DatePicker, Input, Segmented, Spin } from 'antd';
+import { Alert, Button, Checkbox, DatePicker, Input, Popover, Segmented, Spin, Tooltip } from 'antd';
 import {
   CloudDownloadOutlined,
   DownOutlined,
@@ -70,7 +70,7 @@ function siteKey(site?: string): string {
 
 function readStoredRulesOpen(): boolean {
   try {
-    return localStorage.getItem('console.rules.annto') !== 'false';
+    return localStorage.getItem('console.rules.v3.annto') !== 'false';
   } catch {
     return true;
   }
@@ -732,16 +732,12 @@ export const AnntoPage: React.FC = () => {
         </div>
       </header>
 
-      {/* ① 获取数据 */}
+      {/* 获取数据（极简单行：日期 + 账号勾选 + 获取按钮，详情按需展开） */}
       <section className="band fetch query-panel">
-        <div className="row">
-          <h2>
-            <span className="step-badge">1</span>
-            获取数据
-            <small>联网，改了要重新获取</small>
-          </h2>
+        <div className="fetch-row">
+          <h2 title="联网更新，改了条件需重新获取">获取数据</h2>
           <Segmented
-            size="middle"
+            size="small"
             value={quickPreset}
             disabled={!!busy.query}
             options={[
@@ -755,7 +751,8 @@ export const AnntoPage: React.FC = () => {
             }}
           />
           <DatePicker.RangePicker
-            size="middle"
+            size="small"
+            style={{ width: 224 }}
             allowClear={false}
             disabled={!!busy.query}
             value={[dayjs(curRange.from), dayjs(curRange.to)]}
@@ -765,62 +762,88 @@ export const AnntoPage: React.FC = () => {
               }
             }}
           />
+          <span className="f-sep" aria-hidden="true" />
+          <div className="src-inline" role="group" aria-label="本次联网更新账号">
+            <span className="src-lbl">账号</span>
+            {anntoAccountSpecs.map((a) => {
+              const on = !!srcChecked[a.key];
+              const info = sourceWhen(a.key);
+              const tip = a.sites.length
+                ? `${info.text} · 仅${a.sites.join('/')} · ${a.cities.length} 城报价`
+                : `${info.text} · ${MAIN_SCOPE} · ${driverSites.join('/')} · ${excelOnlySites.join('/')}仅导 Excel`;
+              return (
+                <Tooltip key={a.key} title={tip}>
+                  <Checkbox
+                    checked={on}
+                    disabled={!!busy.query}
+                    onChange={(e) => setSrcChecked((prev) => ({ ...prev, [a.key]: e.target.checked }))}
+                  >
+                    {a.name}
+                    {info.warn ? <span className="src-warn-dot">失败</span> : null}
+                  </Checkbox>
+                </Tooltip>
+              );
+            })}
+            <Popover
+              placement="bottomLeft"
+              title="账号覆盖范围与更新时间"
+              content={
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8, maxWidth: 460 }}>
+                  {anntoAccountSpecs.map((a) => {
+                    const info = sourceWhen(a.key);
+                    return (
+                      <div key={a.key} className="src-drawer-item">
+                        <b>{a.name}</b>
+                        <span className={`s${info.warn ? ' warn-t b7' : ''}`}>{info.text}</span>
+                        <span>
+                          {a.sites.length ? (
+                            `仅${a.sites.join('/')} · ${a.cities.length} 城报价`
+                          ) : (
+                            <>
+                              {MAIN_SCOPE} ·{' '}
+                              <button
+                                type="button"
+                                className="star-btn"
+                                title="切到芜湖清水分页"
+                                onClick={() => switchTab('qingshui')}
+                              >
+                                ★{driverSites.join('/')}
+                              </button>{' '}
+                              · {excelOnlySites.join('/')}仅导 Excel
+                            </>
+                          )}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              }
+            >
+              <button type="button" className="src-scope-btn">
+                账号范围
+              </button>
+            </Popover>
+          </div>
           <span className="grow" />
           <div className="go">
-            <Button
-              type="primary"
-              icon={<CloudDownloadOutlined />}
-              loading={!!busy.query}
-              disabled={!!busy.query || !!fetchErr}
-              onClick={() => queryAnnto(selectedSourceKeys, anntoAccountSpecs.length)}
-            >
-              {busy.query ? '获取中…' : fetchLabel}
-            </Button>
-            <span className="s">{fetchNote}</span>
+            <Tooltip title={fetchNote}>
+              <Button
+                type="primary"
+                size="middle"
+                icon={<CloudDownloadOutlined />}
+                loading={!!busy.query}
+                disabled={!!busy.query || !!fetchErr}
+                onClick={() => queryAnnto(selectedSourceKeys, anntoAccountSpecs.length)}
+              >
+                {busy.query ? '获取中…' : fetchLabel}
+              </Button>
+            </Tooltip>
+            {busy.query ? (
+              <Button danger type="primary" size="middle" icon={<StopOutlined />} onClick={() => cancelJobs('annto')}>
+                中止
+              </Button>
+            ) : null}
           </div>
-          {busy.query ? (
-            <Button danger type="primary" icon={<StopOutlined />} onClick={() => cancelJobs('annto')}>
-              中止
-            </Button>
-          ) : null}
-        </div>
-
-        <div className="row srcs">
-          <span className="lbl">本次联网更新</span>
-          {anntoAccountSpecs.map((a) => {
-            const on = !!srcChecked[a.key];
-            const info = sourceWhen(a.key);
-            return (
-              <div key={a.key} className={`src${on ? ' on' : ''}`}>
-                <Checkbox
-                  checked={on}
-                  disabled={!!busy.query}
-                  onChange={(e) => setSrcChecked((prev) => ({ ...prev, [a.key]: e.target.checked }))}
-                >
-                  <b>{a.name}</b>
-                </Checkbox>
-                <span className={`s${info.warn ? ' warn-t b7' : ''}`}>{info.text}</span>
-                <span className="scope">
-                  {a.sites.length ? (
-                    `仅${a.sites.join('/')} · ${a.cities.length} 城报价`
-                  ) : (
-                    <>
-                      {MAIN_SCOPE} ·{' '}
-                      <button
-                        type="button"
-                        className="star-btn"
-                        title="切到芜湖清水分页"
-                        onClick={() => switchTab('qingshui')}
-                      >
-                        ★{driverSites.join('/')}
-                      </button>{' '}
-                      · {excelOnlySites.join('/')}仅导 Excel
-                    </>
-                  )}
-                </span>
-              </div>
-            );
-          })}
         </div>
 
         {fetchErr ? <div className="warn-t">{fetchErr}</div> : null}
@@ -902,74 +925,83 @@ export const AnntoPage: React.FC = () => {
         <span className="s">取一次数，两边各用各的规则，勾选合并计算</span>
       </div>
 
-      {/* 本页规则 */}
+      {/* 本平台规则（默认单行大字标题 + 竖线分隔，点击展开第二行详细说明） */}
       {rulesOpen ? (
         <section className="band rules">
           <div className="rh">
-            <h2>
-              本页规则
-              {tab === 'qingshui' ? <small>只用于{driverSites.join('、')}</small> : null}
+            <h2 className="rules-title">
+              本平台规则
+              {tab === 'qingshui' ? <span className="rules-scope-tag">只用于{driverSites.join('、')}</span> : null}
             </h2>
-            <Button
-              size="small"
-              icon={<UpOutlined />}
+            <button
+              type="button"
+              className="rules-toggle"
+              aria-expanded={true}
               onClick={() => {
                 setRulesOpen(false);
                 try {
-                  localStorage.setItem('console.rules.annto', 'false');
+                  localStorage.setItem('console.rules.v3.annto', 'false');
                 } catch {
                   // ignore
                 }
               }}
             >
-              收起规则
-            </Button>
+              收起说明 <UpOutlined />
+            </button>
           </div>
-          <div className="rb">
+          <div className="rb-expanded">
             {tabRules.map((r, idx) => (
-              <div key={r.id} className="rule">
-                <b>
-                  <em>{idx + 1}</em>
-                  {r.title}
-                </b>
-                <span title={r.why}>
+              <div key={r.id} className="rule-col">
+                <div className="rule-col-head">
+                  <em className="rule-no">{idx + 1}</em>
+                  <span>{r.title}</span>
+                </div>
+                <div className="rule-col-desc" title={r.why}>
                   {tab === 'qingshui' ? null : <i>{r.scope}。</i>}
                   {r.short}
                   {renderRuleExtra(r.id)}
-                </span>
+                </div>
               </div>
             ))}
           </div>
         </section>
       ) : (
         <section className="band rules slim">
-          <h2>
-            本页规则
-            {tab === 'qingshui' ? <small>只用于{driverSites.join('、')}</small> : null}
+          <h2 className="rules-title">
+            本平台规则
+            {tab === 'qingshui' ? <span className="rules-scope-tag">芜湖清水</span> : null}
           </h2>
-          <span className="grow el s">{tabRules.map((r) => r.title).join(' · ')}</span>
-          <Button
-            size="small"
-            icon={<DownOutlined />}
+          <div className="rule-strip">
+            {tabRules.map((r, idx) => (
+              <span key={r.id} className="rule-item" title={r.short}>
+                <em className="rule-no">{idx + 1}</em>
+                <b className="rule-name">{r.title}</b>
+                {renderRuleExtra(r.id)}
+              </span>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="rules-toggle"
+            aria-expanded={false}
             onClick={() => {
               setRulesOpen(true);
               try {
-                localStorage.setItem('console.rules.annto', 'true');
+                localStorage.setItem('console.rules.v3.annto', 'true');
               } catch {
                 // ignore
               }
             }}
           >
-            展开规则
-          </Button>
+            展开说明 <DownOutlined />
+          </button>
         </section>
       )}
 
-      {/* ② 筛选查看（固定三行常展开 + 标题左色条底色隔断） */}
+      {/* 筛选查看（固定三行常展开 + 标题左色条底色隔断） */}
       <section className="band look">
         <div className="row">
           <h2>
-            <span className="step-badge slate">2</span>
             筛选查看
             <small>仅改表格显示，不联网，不影响齐套判断、分群规则和发群</small>
           </h2>
@@ -1058,13 +1090,10 @@ export const AnntoPage: React.FC = () => {
         </div>
       </section>
 
-      {/* ③ 使用栏（吸顶操作条） */}
+      {/* 使用栏（吸顶操作条） */}
       <section ref={useBarRef} className="band use" id="useBar">
         <div className="row">
-          <h2>
-            <span className="step-badge emerald">3</span>
-            使用
-          </h2>
+          <h2>使用</h2>
           <span className="picked">
             {usableCount ? (
               <>

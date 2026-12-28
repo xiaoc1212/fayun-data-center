@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { App as AntdApp, Button, Checkbox, Input, Select, Spin } from 'antd';
 import { CopyOutlined, DeleteOutlined, PlusOutlined, SaveOutlined, SendOutlined, UndoOutlined } from '@ant-design/icons';
-import { mdhm } from '../core/format';
+import { fmtNum, mdhm } from '../core/format';
 import { rawWords, simulateRoutes, siteOwners, sitePool, toggleRouteSite } from '../core/viewModel';
 import { useAppStore } from '../store/AppContext';
 import type { RouteRule } from '../types/api';
@@ -294,7 +294,7 @@ export const GroupsPage: React.FC = () => {
                       <Checkbox checked={r.isDefault} onChange={(e) => updateRoute(i, { isDefault: e.target.checked })}>
                         没单独选到的，默认发这里
                       </Checkbox>
-                      <details className="grp-bind" id={`binding-${i}`}>
+                      <details className="grp-bind" id={`binding-${i}`} open>
                         <summary>群绑定与自定义词</summary>
                         <div className="grp-bind-in">
                           <div className="row">
@@ -457,7 +457,8 @@ export const GroupsPage: React.FC = () => {
                               return (
                                 <div key={`${x.unit.id}-${idx}`} className="sim-item">
                                   <div className="row between">
-                                    <div className="row">
+                                    <div className="row" style={{ gap: 6 }}>
+                                      <span className="sim-seq">#{idx + 1}</span>
                                       <b className="pl">{x.unit.plate || x.unit.driver || '-'}</b>
                                       <span className={`vd ${stCls}`}>{x.unit.label}</span>
                                       {x.via === 'default' ? <span className="s">按默认群</span> : null}
@@ -466,6 +467,11 @@ export const GroupsPage: React.FC = () => {
                                       {x.unit.site}
                                       {x.unit.time ? ` · ${mdhm(x.unit.time)}` : ''}
                                     </span>
+                                  </div>
+                                  <div className="sim-meta-row">
+                                    {x.unit.driver ? <span>司机：{x.unit.driver}</span> : null}
+                                    {x.unit.destination ? <span>收货地：{x.unit.destination}</span> : null}
+                                    {x.unit.volume ? <span>{fmtNum(x.unit.volume, 2)} 方</span> : null}
                                   </div>
                                   {x.text ? (
                                     <pre className="sim-msg">{x.text}</pre>

@@ -27,13 +27,13 @@ PAGES = [("安得普通中心", "annto", "normal"), ("芜湖清水", "annto", "q
 OTHERS = ["groups", "tasks", "records", "accounts", "alias", "policy", "bot", "init", "data"]
 # 只做筛选、切换和预览，不提交账号操作或写入接管记录。
 MAINTENANCE_CHECKS = {
-    "groups": [(".grp-bind summary", ".grp-bind[open]"), ("[data-a=rtAdd]", "[data-a=rtUndo]"),
+    "groups": [(".grp-bind summary", ".grp-bind:not([open])"), ("[data-a=rtAdd]", "[data-a=rtUndo]"),
                ("[data-a=rtUndo]", "[data-a=rtSave]:disabled")],
     "tasks": [("[data-a=dpMode][data-v=daily]", "#f-dpTime"), ("[data-a=dpMode][data-v=interval]", "#f-dpEvery")],
     "records": [("[data-a=logFilter][data-v=uncertain]", "[data-a=logGot]"), ("[data-a=logFilter][data-v=all]", "[data-scr=log]")],
     "alias": [("#builtin summary", "#builtin:not([open])"), ("[data-a=ruleNew]", "#rl-name"),
               ("[data-a=ruleCancel]", "#builtin:not([open])")],
-    "policy": [("[data-a=policyPage][data-v=hengan]", "#rule-hg-gate"), ("#rule-hg-gate summary", "#rule-hg-gate[open]"),
+    "policy": [("[data-a=policyPage][data-v=hengan]", "#rule-hg-gate"), ("#rule-hg-gate summary", "#rule-hg-gate:not([open])"),
                ("[data-a=policyPage][data-v=all]", "#rule-annto-ready")],
     "init": [("[data-a=initLook]", "[data-a=initGo]:disabled"), ("[data-a=initBack]", "[data-a=initLook]")],
 }

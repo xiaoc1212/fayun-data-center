@@ -1,42 +1,42 @@
 import type { ThemeConfig } from 'antd';
 
 /**
- * 配色 C · Vben 5 极简冷灰商务风
- * 柔灰侧栏 (#F8FAFC) + 靛蓝主色 (#2563EB) + 高清晰度表格线条 (#E2E8F0 / #CBD5E1)
- * 严格遵循铁律 9：蓝色主操作与选中、绿色正常/完成、橙色提醒/待核对、红色错误/高风险
+ * 低饱和商务冷灰蓝主题（稳重、克制、耐看）
+ * 全局与 9 个维护页沿用低饱和商务蓝 (#2A5C99)；三大业务平台 5 个分页在 global.css 通过 --k/--kd/--kl/--kb 实现低饱和分色。
+ * 严格遵循铁律 9：蓝色主操作与选中、柔和松绿正常/完成、柔和琥珀提醒/待核对、柔和砖红错误/高风险。
  */
 export const PALETTE_C = {
-  primary: '#2563EB',
-  primaryHover: '#1D4ED8',
-  primaryActive: '#1E40AF',
-  primarySoftBg: '#EFF6FF',
-  primarySoftBorder: '#BFDBFE',
+  primary: '#2A5C99',
+  primaryHover: '#1E4678',
+  primaryActive: '#173760',
+  primarySoftBg: '#EEF4FA',
+  primarySoftBorder: '#C4D6EA',
 
-  canvas: '#F1F5F9',
-  sidebar: '#F8FAFC',
+  canvas: '#F4F6F8',
+  sidebar: '#F7F9FA',
   surface: '#FFFFFF',
-  surfaceSubtle: '#F8FAFC',
+  surfaceSubtle: '#F7F9FB',
 
-  ink: '#0F172A',
-  inkSecondary: '#334155',
+  ink: '#1E293B',
+  inkSecondary: '#3B4A5A',
   muted: '#64748B',
-  border: '#E2E8F0',
-  borderStrong: '#CBD5E1',
+  border: '#E2E7ED',
+  borderStrong: '#CBD5E0',
 
-  success: '#059669',
-  successText: '#047857',
-  successBg: '#ECFDF5',
-  successBorder: '#A7F3D0',
+  success: '#1E6F56',
+  successText: '#155843',
+  successBg: '#EDF7F3',
+  successBorder: '#B8DCD0',
 
-  warning: '#D97706',
-  warningText: '#B45309',
-  warningBg: '#FFFBEB',
-  warningBorder: '#FDE68A',
+  warning: '#B36415',
+  warningText: '#8E4D0D',
+  warningBg: '#FCF6EC',
+  warningBorder: '#EDD3AA',
 
-  error: '#DC2626',
-  errorText: '#B91C1C',
-  errorBg: '#FEF2F2',
-  errorBorder: '#FECACA',
+  error: '#B4322B',
+  errorText: '#8F231D',
+  errorBg: '#FCF0EF',
+  errorBorder: '#EBC3C0',
 } as const;
 
 export const FONT_FAMILY =
@@ -69,14 +69,14 @@ export const antdThemeConfig: ThemeConfig = {
   components: {
     Button: {
       fontWeight: 500,
-      primaryShadow: '0 1px 2px rgba(37, 99, 235, 0.22)',
+      primaryShadow: '0 1px 2px rgba(42, 92, 153, 0.18)',
       defaultBorderColor: PALETTE_C.borderStrong,
     },
     Segmented: {
-      trackBg: '#E2E8F0',
+      trackBg: '#E6ECF2',
       itemSelectedBg: '#FFFFFF',
       itemSelectedColor: PALETTE_C.primaryHover,
-      itemColor: '#475569',
+      itemColor: '#526273',
       itemHoverColor: PALETTE_C.ink,
     },
     Input: {

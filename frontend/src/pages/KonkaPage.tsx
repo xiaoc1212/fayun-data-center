@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Alert, Button, Checkbox, DatePicker, Input, Segmented, Spin, Tooltip } from 'antd';
+import { Alert, Button, Checkbox, DatePicker, Input, Popover, Segmented, Spin, Tooltip } from 'antd';
 import {
   CloudDownloadOutlined,
   DownOutlined,
@@ -64,7 +64,7 @@ function differs(a?: number | null, b?: number | null): boolean {
 
 function readStoredRulesOpen(): boolean {
   try {
-    return localStorage.getItem('console.rules.konka') !== 'false';
+    return localStorage.getItem('console.rules.v3.konka') !== 'false';
   } catch {
     return true;
   }
@@ -704,16 +704,12 @@ export const KonkaPage: React.FC = () => {
         </div>
       </header>
 
-      {/* ① 获取数据 */}
+      {/* 获取数据（极简单行：日期 + 账号勾选 + 获取按钮，时间明细按需展开） */}
       <section className="band fetch query-panel">
-        <div className="row">
-          <h2>
-            <span className="step-badge">1</span>
-            获取数据
-            <small>联网，改了要重新获取</small>
-          </h2>
+        <div className="fetch-row">
+          <h2 title="联网更新，改了条件需重新获取">获取数据</h2>
           <Segmented
-            size="middle"
+            size="small"
             value={quickPreset}
             disabled={!!busy.query}
             options={[
@@ -727,7 +723,8 @@ export const KonkaPage: React.FC = () => {
             }}
           />
           <DatePicker.RangePicker
-            size="middle"
+            size="small"
+            style={{ width: 224 }}
             allowClear={false}
             disabled={!!busy.query}
             value={[dayjs(curRange.from), dayjs(curRange.to)]}
@@ -737,44 +734,67 @@ export const KonkaPage: React.FC = () => {
               }
             }}
           />
+          <span className="f-sep" aria-hidden="true" />
+          <div className="src-inline" role="group" aria-label="本次联网更新账号">
+            <span className="src-lbl">账号</span>
+            {ACCOUNTS.map(([k, name]) => {
+              const on = !!srcChecked[k];
+              const info = sourceInfo(k);
+              return (
+                <Tooltip key={k} title={`${name} · ${info.text}`}>
+                  <Checkbox
+                    checked={on}
+                    disabled={!!busy.query}
+                    onChange={(e) => setSrcChecked((prev) => ({ ...prev, [k]: e.target.checked }))}
+                  >
+                    {name}
+                    {info.warn ? <span className="src-warn-dot">失败</span> : null}
+                  </Checkbox>
+                </Tooltip>
+              );
+            })}
+            <Popover
+              placement="bottomLeft"
+              title="各账号最近更新时间"
+              content={
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {ACCOUNTS.map(([k, name]) => {
+                    const info = sourceInfo(k);
+                    return (
+                      <div key={k} className="src-drawer-item">
+                        <b>{name}</b>
+                        <span className={`s${info.warn ? ' warn-t b7' : ''}`}>{info.text}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              }
+            >
+              <button type="button" className="src-scope-btn">
+                更新时间
+              </button>
+            </Popover>
+          </div>
           <span className="grow" />
           <div className="go">
-            <Button
-              type="primary"
-              icon={<CloudDownloadOutlined />}
-              loading={!!busy.query}
-              disabled={!!busy.query || !!fetchErr}
-              onClick={() => queryKonka(selectedSources)}
-            >
-              {busy.query ? '获取中…' : fetchLabel}
-            </Button>
-            <span className="s">{fetchNote}</span>
+            <Tooltip title={fetchNote}>
+              <Button
+                type="primary"
+                size="middle"
+                icon={<CloudDownloadOutlined />}
+                loading={!!busy.query}
+                disabled={!!busy.query || !!fetchErr}
+                onClick={() => queryKonka(selectedSources)}
+              >
+                {busy.query ? '获取中…' : fetchLabel}
+              </Button>
+            </Tooltip>
+            {busy.query ? (
+              <Button danger type="primary" size="middle" icon={<StopOutlined />} onClick={() => cancelJobs('konka')}>
+                中止
+              </Button>
+            ) : null}
           </div>
-          {busy.query ? (
-            <Button danger type="primary" icon={<StopOutlined />} onClick={() => cancelJobs('konka')}>
-              中止
-            </Button>
-          ) : null}
-        </div>
-
-        <div className="row srcs">
-          <span className="lbl">本次联网更新</span>
-          {ACCOUNTS.map(([k, name]) => {
-            const on = !!srcChecked[k];
-            const info = sourceInfo(k);
-            return (
-              <div key={k} className={`src${on ? ' on' : ''}`}>
-                <Checkbox
-                  checked={on}
-                  disabled={!!busy.query}
-                  onChange={(e) => setSrcChecked((prev) => ({ ...prev, [k]: e.target.checked }))}
-                >
-                  <b>{name}</b>
-                </Checkbox>
-                <span className={`s${info.warn ? ' warn-t b7' : ''}`}>{info.text}</span>
-              </div>
-            );
-          })}
         </div>
 
         {fetchErr ? <div className="warn-t">{fetchErr}</div> : null}
@@ -857,73 +877,82 @@ export const KonkaPage: React.FC = () => {
         <span className="s">取一次数，两边各用各的规则，两页分开勾选、分开导出</span>
       </div>
 
-      {/* 本页规则 */}
+      {/* 本平台规则（默认单行大字标题 + 竖线分隔，点击展开第二行详细说明） */}
       {rulesOpen ? (
         <section className="band rules">
           <div className="rh">
-            <h2>
-              本页规则
-              <small>{tab === 'plan' ? '还没排车的货' : '已经排了车的货'}</small>
+            <h2 className="rules-title">
+              本平台规则
+              <span className="rules-scope-tag">{tab === 'plan' ? '还没排车的货' : '已经排了车的货'}</span>
             </h2>
-            <Button
-              size="small"
-              icon={<UpOutlined />}
+            <button
+              type="button"
+              className="rules-toggle"
+              aria-expanded={true}
               onClick={() => {
                 setRulesOpen(false);
                 try {
-                  localStorage.setItem('console.rules.konka', 'false');
+                  localStorage.setItem('console.rules.v3.konka', 'false');
                 } catch {
                   // ignore
                 }
               }}
             >
-              收起规则
-            </Button>
+              收起说明 <UpOutlined />
+            </button>
           </div>
-          <div className="rb">
+          <div className="rb-expanded">
             {tabRules.map((r, idx) => (
-              <div key={r.id} className="rule">
-                <b>
-                  <em>{idx + 1}</em>
-                  {r.title}
-                </b>
-                <span title={r.why}>
+              <div key={r.id} className="rule-col">
+                <div className="rule-col-head">
+                  <em className="rule-no">{idx + 1}</em>
+                  <span>{r.title}</span>
+                </div>
+                <div className="rule-col-desc" title={r.why}>
                   {r.short}
                   {renderRuleExtra(r.id)}
-                </span>
+                </div>
               </div>
             ))}
           </div>
         </section>
       ) : (
         <section className="band rules slim">
-          <h2>
-            本页规则
-            <small>{tab === 'plan' ? '还没排车的货' : '已经排了车的货'}</small>
+          <h2 className="rules-title">
+            本平台规则
+            <span className="rules-scope-tag">{tab === 'plan' ? '待发计划' : '发运记录'}</span>
           </h2>
-          <span className="grow el s">{tabRules.map((r) => r.title).join(' · ')}</span>
-          <Button
-            size="small"
-            icon={<DownOutlined />}
+          <div className="rule-strip">
+            {tabRules.map((r, idx) => (
+              <span key={r.id} className="rule-item" title={r.short}>
+                <em className="rule-no">{idx + 1}</em>
+                <b className="rule-name">{r.title}</b>
+                {renderRuleExtra(r.id)}
+              </span>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="rules-toggle"
+            aria-expanded={false}
             onClick={() => {
               setRulesOpen(true);
               try {
-                localStorage.setItem('console.rules.konka', 'true');
+                localStorage.setItem('console.rules.v3.konka', 'true');
               } catch {
                 // ignore
               }
             }}
           >
-            展开规则
-          </Button>
+            展开说明 <DownOutlined />
+          </button>
         </section>
       )}
 
-      {/* ② 筛选查看 */}
+      {/* 筛选查看 */}
       <section className="band look">
         <div className="row">
           <h2>
-            <span className="step-badge slate">2</span>
             筛选查看
             <small>仅改表格显示，不联网，不影响齐套判断、分群规则和发群</small>
           </h2>
@@ -1008,13 +1037,10 @@ export const KonkaPage: React.FC = () => {
         </div>
       </section>
 
-      {/* ③ 使用栏 */}
+      {/* 使用栏 */}
       <section ref={useBarRef} className="band use" id="useBar">
         <div className="row">
-          <h2>
-            <span className="step-badge emerald">3</span>
-            使用
-          </h2>
+          <h2>使用</h2>
           <span className="picked">
             {usableCount ? (
               <>

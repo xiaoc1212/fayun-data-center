@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Button, Select, Spin } from 'antd';
-import { FolderOpenOutlined, ReloadOutlined, SendOutlined } from '@ant-design/icons';
+import { FileExcelOutlined, FolderOpenOutlined, ReloadOutlined, SendOutlined } from '@ant-design/icons';
 import { mdhm } from '../core/format';
 import { useAppStore } from '../store/AppContext';
 import type { PlatformKey } from '../types/api';
@@ -170,7 +170,7 @@ export const RecordsPage: React.FC = () => {
                         <td className="pl">{a.plate}</td>
                         <td>{a.group_name}</td>
                         <td>
-                          <span className={`st ${o[0]}`}>{o[1]}</span>
+                          <span className={`status st ${o[0]}`}>{o[1]}</span>
                         </td>
                         <td>
                           {a.status === 'uncertain' ? (
@@ -270,18 +270,22 @@ export const RecordsPage: React.FC = () => {
                             style={{ padding: 0, whiteSpace: 'normal', textAlign: 'left', height: 'auto' }}
                             onClick={() => openLocalPath(e.file_path, false)}
                           >
+                            <FileExcelOutlined style={{ color: '#1e6f56', marginRight: 6 }} />
                             {e.fileName}
                           </Button>
                         ) : (
                           <>
-                            <div>{e.fileName}</div>
+                            <div>
+                              <FileExcelOutlined style={{ color: '#94a3b8', marginRight: 6 }} />
+                              {e.fileName}
+                            </div>
                             <div className="s">文件不在了</div>
                           </>
                         )}
                       </td>
                       <td>{e.summary || ''}</td>
                       <td>
-                        <div className="row">
+                        <div className="row" style={{ gap: '4px 8px' }}>
                           <Button
                             type="link"
                             size="small"
@@ -292,14 +296,17 @@ export const RecordsPage: React.FC = () => {
                             打开所在目录
                           </Button>
                           {e.txtExists && e.txt_path ? (
-                            <Button
-                              type="link"
-                              size="small"
-                              style={{ padding: 0 }}
-                              onClick={() => openLocalPath(e.txt_path!, false)}
-                            >
-                              打开文本
-                            </Button>
+                            <>
+                              <span className="act-sep" aria-hidden="true">|</span>
+                              <Button
+                                type="link"
+                                size="small"
+                                style={{ padding: 0 }}
+                                onClick={() => openLocalPath(e.txt_path!, false)}
+                              >
+                                打开文本
+                              </Button>
+                            </>
                           ) : null}
                         </div>
                       </td>

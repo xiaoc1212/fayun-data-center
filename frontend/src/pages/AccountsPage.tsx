@@ -140,7 +140,7 @@ export const AccountsPage: React.FC = () => {
                         <div className="account-actions">
                           <Button
                             size="small"
-                            type={attention ? 'primary' : 'link'}
+                            type={attention ? 'primary' : 'default'}
                             disabled={waiting}
                             onClick={() => loginAccount(a.platform, a.key, false)}
                           >
@@ -149,14 +149,17 @@ export const AccountsPage: React.FC = () => {
                           <Button
                             size="small"
                             type="link"
+                            style={{ paddingInline: 2 }}
                             disabled={!!busy.check}
                             onClick={() => checkAccounts({ platform: a.platform, key: a.key })}
                           >
                             检测
                           </Button>
+                          <span className="act-sep" aria-hidden="true">|</span>
                           <Button
                             size="small"
                             type="link"
+                            style={{ paddingInline: 2 }}
                             onClick={() => {
                               setRenameTarget(a);
                               setRemarkVal(a.remark || a.name || '');
@@ -164,9 +167,11 @@ export const AccountsPage: React.FC = () => {
                           >
                             改备注
                           </Button>
+                          <span className="act-sep" aria-hidden="true">|</span>
                           <Button
                             size="small"
                             type="link"
+                            style={{ paddingInline: 2 }}
                             disabled={waiting}
                             title="清除此账号登录缓存后再登录"
                             onClick={() => handleFreshLogin(a)}
