@@ -30,7 +30,7 @@
     simScope: "all",
     simGroup: "all",
     rule: null, rulePv: null,
-    init: { step: 0, plats: { annto: true, hengan: true }, n: 0, snap: "", msg: "" },
+    init: { step: 0, plats: { annto: true, hengan: true, konka: true }, n: 0, snap: "", msg: "" },
     imp: null, bundle: "", cmdOut: "",
 
     jobs: {}, jobOrder: [], sseMap: {}, progOpen: false, progTimer: null, progHide: null,
@@ -427,7 +427,9 @@
     m.hidden = !S.ov;
     if (S.ov) {
       m.className = "mode" + (S.ov.testMode ? "" : " live");
-      m.innerHTML = S.ov.testMode ? "<b>测试模式</b><br>不会往群里发消息" : "<b>正式模式</b><br>确认后会发到群里";
+      m.innerHTML = S.ov.testMode
+        ? '<span class="mode-dot" aria-hidden="true"></span><div><b>测试模式</b><small>不会往群里发消息</small></div>'
+        : '<span class="mode-dot" aria-hidden="true"></span><div><b>正式模式</b><small>确认后会发到群里</small></div>';
     }
 
     var h = "";
@@ -573,7 +575,7 @@
   // ==================== 发送前核对 ====================
   // picked：B.bag().send 里的单元，可以来自安得的两个分页
   function openConfirm(source, picked) {
-    var snapshot = S[source].revision || S[source].exportedAt;
+    var snapshot = S[source].revision || S[source].exportedAt || S[source].queriedAt;
     if (!picked.length) return;
     S.busy.preview = 1; render();
     api("/api/v2/send-preview", { revision: snapshot, items: picked.reduce(function (a, u) {
@@ -581,7 +583,7 @@
     }, []) }).then(function (d) {
       delete S.busy.preview;
       if (source !== S.view) { render(); return; }
-      if (snapshot !== (S[source].revision || S[source].exportedAt) || S.pending) {
+      if (snapshot !== (S[source].revision || S[source].exportedAt || S[source].queriedAt) || S.pending) {
         say("数据已更新，请刷新后重新核对。", true); render(); return;
       }
       if (!d.ok) { done(d); render(); return; }
@@ -632,7 +634,7 @@
     h += "</header>";
     if (f.note) h += '<div class="strip' + (unk || fail ? "" : " info") + '"><span class="brk">' + esc(f.note) + "</span></div>";
     else if (f.busy) h += '<div class="strip info"><span>一条一条发，每条隔几秒。发完会在这里显示每辆车的结果，请先不要关掉页面。</span></div>';
-    else if (f.personal) h += '<div class="strip info"><span>发给个人不算已发送，也不写 Excel；安得和恒安均支持带上手改后的文字。</span></div>';
+    else if (f.personal) h += '<div class="strip info"><span>发给个人不算已发送，也不写 Excel；安得、恒安和敏思达均支持带上手改后的文字。</span></div>';
     else if (f.test) h += '<div class="strip info"><span>测试模式 · 仅可预览，实际发送已锁定。</span></div>';
     if (!n) return h + '<p class="card blank">没有要发的车了，返回列表重新选。</p>';
 
@@ -692,7 +694,7 @@
           if (c.out === "sent") [S.drafts, S.moved, S.sel].forEach(function (map) { delete map[c.unit]; });
         });
         f.busy = false; f.done = true; delete S.busy.send;
-        f.files = f.personal ? [] : ["annto", "hengan"].map(function (p) {
+        f.files = f.personal ? [] : ["annto", "hengan", "konka"].map(function (p) {
           return (r.exports || []).filter(function (e) { return e.platform === p && e.exists && e.created_at >= start; })[0];
         }).filter(Boolean);
         f.note = d._down ? "发送过程中和操作台断开了，请以群里的实际情况为准。" : d.message || "";
@@ -734,46 +736,151 @@
       render();
     });
   }
+  // ==================== 全站统一视觉组件（图标 / 页头 / 区块头 / 平台标） ====================
+  var ICONS = {
+    groups: '<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4"/><path d="m15.4 6.5-6.8 4"/>',
+    tasks: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    records: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h5"/>',
+    accounts: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+    alias: '<path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7" cy="7" r="1.5"/>',
+    policy: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/>',
+    bot: '<rect x="3" y="8" width="18" height="12" rx="3"/><path d="M12 8V4"/><circle cx="12" cy="3" r="1"/><circle cx="9" cy="14" r="1"/><circle cx="15" cy="14" r="1"/>',
+    init: '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><path d="M4 22v-7"/>',
+    data: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4.03 3 9 3s9-1.34 9-3"/>',
+    send: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
+    folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+    terminal: '<path d="m4 17 6-6-6-6"/><path d="M12 19h8"/>',
+    trash: '<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/>',
+    info: '<circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><path d="M12 8h.01"/>'
+  };
+  function svg(name) { return '<svg viewBox="0 0 24 24" aria-hidden="true">' + (ICONS[name] || ICONS.info) + "</svg>"; }
+  function pageHero(o) {
+    return '<header class="pg-hero tone-' + (o.tone || "annto") + '"><div class="pg-hero-l"><span class="pg-ic">' + svg(o.icon)
+      + '</span><div class="pg-meta"><div class="pg-top"><span class="pg-cat">' + esc(o.cat) + "</span>" + (o.badge || "") + "</div><h1>" + esc(o.title) + "</h1>"
+      + (o.sub ? '<div class="pg-sub">' + esc(o.sub) + "</div>" : "") + "</div></div>"
+      + (o.actions ? '<div class="pg-acts">' + o.actions + "</div>" : "") + "</header>";
+  }
+  function secHead(o) {
+    return '<div class="sec-hd"><div class="sec-hd-l">' + (o.icon ? '<span class="sec-ic">' + svg(o.icon) + "</span>" : "")
+      + "<h2>" + esc(o.title) + "</h2>" + (o.pill ? '<span class="cnt-pill">' + esc(o.pill) + "</span>" : "")
+      + (o.sub ? '<span class="sec-sub">' + esc(o.sub) + "</span>" : "") + "</div>"
+      + (o.actions ? '<div class="row">' + o.actions + "</div>" : "") + "</div>";
+  }
+  function platTag(plat, text) {
+    var cls = { annto: "p-annto", hengan: "p-hengan", konka: "p-konka", qingshui: "p-qs" }[plat] || "";
+    return '<span class="plat-tag ' + cls + '">' + esc(text || PLAT[plat] || plat) + "</span>";
+  }
+
   // ==================== 记录与 Excel ====================
   var OUT = { sent: ["sent", "已发送"], failed: ["red", "发送失败"], uncertain: ["check", "结果不明"], sending: ["", "发送中"], confirmed_sent: ["sent", "人工标为已发"], confirmed_retry: ["", "已放回可发"] };
   function size(n) { return n > 1048576 ? num(n / 1048576, 1) + " MB" : Math.max(1, Math.round((n || 0) / 1024)) + " KB"; }
   function vRecords() {
-    var r = S.records, h = '<header class="head"><h1>操作记录</h1><button class="b" data-a="reread">刷新</button></header>';
+    var r = S.records;
+    var h = pageHero({
+      icon: "records", cat: "发群与任务", tone: "annto", title: "操作记录",
+      sub: "查看最近发送结果与历史归档 Excel；遇到超时结果不明的车辆可在这里直接核对结案。",
+      actions: '<button class="b" data-a="reread">刷新记录</button>'
+    });
     if (!r) return h + wait();
     var ex = r.exports || [], at = r.attempts || [], last = ex.filter(function (e) { return e.exists; })[0];
-    h += '<section class="card pad row between"><div class="brk"><div class="s">最近一次导出</div><div style="font-size:17px;font-weight:600">' + (last ? esc(last.fileName) : "还没有导出过")
-      + '</div><div class="s">' + (last ? esc(PLAT[last.platform]) + "，" + esc(mdhm(last.created_at)) : "发送成功后会自动生成 Excel。") + '</div></div><div class="row">'
-      + (last ? '<button class="b1" data-a="file" data-v="' + esc(last.file_path) + '">打开这份 Excel</button>' : "")
-      + '<button class="b" data-a="open" data-kind="dir" data-v="' + esc(r.exportDirs.annto) + '">打开安得目录</button><button class="b" data-a="open" data-kind="dir" data-v="' + esc(r.exportDirs.hengan) + '">打开恒安目录</button><button class="b" data-a="dir" data-v="' + esc(r.exportDirs.konka) + '">打开康佳 / 新飞目录</button></div></section>';
+    var unkCnt = at.filter(function (a) { return a.status === "uncertain"; }).length;
+    var failCnt = at.filter(function (a) { return a.status === "failed"; }).length;
+    h += '<div class="kpi-row">'
+      + '<div class="kpi"><span class="kpi-lbl">最近发送记录</span><span class="kpi-val">' + at.length + '</span><span class="kpi-sub">展示最近 80 条，一辆车一条</span></div>'
+      + '<div class="kpi ' + (unkCnt ? "warn" : "ok") + '"><span class="kpi-lbl">待核对（结果不明）</span><span class="kpi-val">' + unkCnt + '</span><span class="kpi-sub">' + (unkCnt ? "请对照企微群确认后标记" : "当前没有待核对记录") + "</span></div>"
+      + '<div class="kpi ' + (failCnt ? "bad" : "slate") + '"><span class="kpi-lbl">发送失败</span><span class="kpi-val">' + failCnt + '</span><span class="kpi-sub">最近 80 条内失败次数</span></div>'
+      + '<div class="kpi teal"><span class="kpi-lbl">本地 Excel 文件</span><span class="kpi-val">' + ex.filter(function (e) { return e.exists; }).length + '</span><span class="kpi-sub">' + (last ? "最新 " + esc(mdhm(last.created_at)) : "尚未生成") + "</span></div>"
+      + "</div>";
+    h += '<section class="scard tone-ok">' + secHead({
+      icon: "folder", title: "最近一次导出与本地目录", pill: last ? PLAT[last.platform] || last.platform : "暂无文件",
+      actions: (last ? '<button class="b1" data-a="file" data-v="' + esc(last.file_path) + '">打开这份 Excel</button>' : "")
+        + '<button class="b" data-a="open" data-kind="dir" data-v="' + esc(r.exportDirs.annto) + '">打开安得目录</button>'
+        + '<button class="b" data-a="open" data-kind="dir" data-v="' + esc(r.exportDirs.hengan) + '">打开恒安目录</button>'
+        + '<button class="b" data-a="dir" data-v="' + esc(r.exportDirs.konka) + '">打开敏思达目录</button>'
+    }) + '<div class="sec-body" style="gap:4px"><div style="font-size:15px;font-weight:700" class="brk">' + (last ? esc(last.fileName) : "还没有导出过 Excel 文件")
+      + '</div><div class="s">' + (last ? esc(PLAT[last.platform] || last.platform) + " · 生成于 " + esc(mdhm(last.created_at)) + (last.summary ? " · " + esc(last.summary) : "") : "发送成功后或手动导出后会自动归档在这里。") + "</div></div></section>";
     var pgLog = paginate("log", at), pgXls = paginate("xls", ex);
-    h += '<section class="card"><div class="bar"><h2>发送记录</h2><span class="s">最近 80 条，一辆车一条</span></div>'
-      + (pgLog.rows.length ? table("log", 900, [["时间", 11], ["平台", 8], ["车牌", 11], ["群", 14], ["结果", 14], ["说明", 42]], pgLog.rows.map(function (a) {
+    h += '<section class="scard tone-annto">' + secHead({ icon: "send", title: "发送记录", pill: at.length + " 条", sub: "最近 80 条，一辆车一条" })
+      + (pgLog.rows.length ? table("log", 900, [["时间", 11], ["平台", 9], ["车牌", 11], ["群", 14], ["结果", 13], ["说明", 42]], pgLog.rows.map(function (a) {
         var o = OUT[a.status] || ["", a.status];
-        return '<tr><td class="w">' + esc(mdhm(a.updated_at || a.created_at)) + "</td><td>" + esc(PLAT[a.platform] || a.platform) + '</td><td class="pl">' + esc(a.plate) + "</td><td>" + esc(a.group_name) + '</td><td><span class="st ' + o[0] + '">' + esc(o[1]) + "</span></td><td>"
+        return '<tr><td class="w">' + esc(mdhm(a.updated_at || a.created_at)) + "</td><td>" + platTag(a.platform) + '</td><td class="pl">' + esc(a.plate) + "</td><td>" + esc(a.group_name) + '</td><td><span class="st ' + o[0] + '">' + esc(o[1]) + "</span></td><td>"
           + (a.status === "uncertain" ? '<div class="col" style="gap:8px"><span class="warn-t">请到群里看有没有这辆车，再选一项。</span><div class="row"><button class="b" data-a="logGot" data-v="' + a.id + '">群里有，记为已发</button><button class="b" data-a="logNot" data-v="' + a.id + '">群里没有，允许重发</button></div></div>' : esc(a.error)) + "</td></tr>";
       })) + pagerHtml("log", pgLog) : '<p class="blank">' + (corrupt() ? "发送记录恢复后再看。" : "还没有发送记录。") + "</p>") + "</section>";
-    h += '<section class="card"><div class="bar"><h2>Excel 文件</h2><span class="s">点文件名直接打开</span></div>'
-      + (pgXls.rows.length ? table("xls", 900, [["时间", 11], ["平台", 8], ["文件", 34], ["内容", 27], ["操作", 20]], pgXls.rows.map(function (e) {
-        return '<tr><td class="w">' + esc(mdhm(e.created_at)) + "</td><td>" + esc(PLAT[e.platform] || e.platform) + "</td><td>" + (e.exists ? '<button class="lk brk" style="white-space:normal" data-a="file" data-v="' + esc(e.file_path) + '">' + esc(e.fileName) + "</button>" : esc(e.fileName) + '<div class="s">文件不在了</div>')
+    h += '<section class="scard tone-slate">' + secHead({ icon: "records", title: "Excel 文件", pill: ex.length + " 份", sub: "点文件名直接在本机打开" })
+      + (pgXls.rows.length ? table("xls", 900, [["时间", 11], ["平台", 9], ["文件", 34], ["内容", 26], ["操作", 20]], pgXls.rows.map(function (e) {
+        return '<tr><td class="w">' + esc(mdhm(e.created_at)) + "</td><td>" + platTag(e.platform) + "</td><td>" + (e.exists ? '<button class="lk brk" style="white-space:normal" data-a="file" data-v="' + esc(e.file_path) + '">' + esc(e.fileName) + "</button>" : esc(e.fileName) + '<div class="s">文件不在了</div>')
           + "</td><td>" + esc(e.summary) + '</td><td><div class="row"><button class="lk" data-a="dir" data-v="' + esc(e.file_path) + '"' + (e.exists ? "" : " disabled") + ">打开所在目录</button>" + (e.txtExists ? '<button class="lk" data-a="file" data-v="' + esc(e.txt_path) + '">打开文本</button>' : "") + "</div></td></tr>";
       })) + pagerHtml("xls", pgXls) : '<p class="blank">还没有 Excel 文件。</p>') + "</section>";
     return h;
   }
 
   // ==================== 独立维护页面 ====================
-  function vTasks() { return '<header class="head"><h1>自动任务</h1></header>' + (S.config && S.ov ? sPush() : wait()); }
-  function vAccounts() { return '<header class="head"><h1>账号管理</h1></header>' + sAcc(); }
-  function vPolicy() { return '<header class="head"><h1>业务规则</h1></header>' + sPolicy(); }
-  function vAlias() { return '<header class="head"><h1>仓库简称</h1></header>' + sAlias(); }
-  function vBot() { return '<header class="head"><h1>机器人与口令</h1></header>' + sBot(); }
-  function vInit() { return '<header class="head"><h1>首次接管</h1></header>' + sInit(); }
-  function vData() { return '<header class="head"><h1>备份与迁移</h1></header>' + sData(); }
+  function vTasks() {
+    return pageHero({
+      icon: "tasks", cat: "发群与任务", tone: "hengan", title: "自动任务",
+      sub: "分别配置安得与恒安的定时自动获取和推送策略；测试模式下自动推送保持关闭，防止误发。",
+      badge: S.ov && S.ov.testMode ? '<span class="mini warn">测试模式已锁</span>' : ""
+    }) + (S.config && S.ov ? sPush() : wait());
+  }
+  function vAccounts() {
+    return pageHero({
+      icon: "accounts", cat: "配置与维护", tone: "annto", title: "账号管理",
+      sub: "集中维护安得、恒安、敏思达 7 个独立账号的登录状态、登录人识别、备注改名与隔离换号。",
+      actions: '<button class="b1" data-a="checkAll"' + (S.busy.check ? " disabled" : "") + ">" + (S.busy.check ? "并发检测中…" : "全部检测一次") + "</button>"
+        + (S.busy.check ? '<button class="b-stop" data-a="cancelJobs" data-v="accounts">中止检测</button>' : "")
+    }) + sAcc();
+  }
+  function vPolicy() {
+    return pageHero({
+      icon: "policy", cat: "配置与维护", tone: "qs", title: "业务规则",
+      sub: "三平台所有发车判断、齐套核对、同车合并与去重标准的完整清单；参数直接读取程序配置，只供查阅核对。"
+    }) + sPolicy();
+  }
+  function vAlias() {
+    return pageHero({
+      icon: "alias", cat: "配置与维护", tone: "annto", title: "仓库简称",
+      sub: "把又长又乱的收货地址转成群消息里的简短仓库称呼；自己加的规则优先于自带规则，保存前可先预览受影响的车辆。",
+      actions: S.rules ? '<button class="b" data-a="rulesReload">重新读取规则文件</button><button class="b1" data-a="ruleNew">+ 补一条规则</button>' : ""
+    }) + sAlias();
+  }
+  function vBot() {
+    var st = (S.ov && S.ov.wecom.service.state) || "", test = S.ov && S.ov.testMode;
+    return pageHero({
+      icon: "bot", cat: "配置与维护", tone: "konka", title: "机器人与口令",
+      sub: "配置企业微信智能机器人连接凭据、允许执行口令的人员名单，并可直接在下方试跑群口令查看回复。",
+      badge: test ? '<span class="mini warn">测试模式未连接</span>' : st === "connected" ? '<span class="mini ok">已连接</span>' : '<span class="mini red">未连接</span>'
+    }) + sBot();
+  }
+  function vInit() {
+    return pageHero({
+      icon: "init", cat: "配置与维护", tone: "warn", title: "首次接管",
+      sub: "换到这台电脑正式接管发群前使用一次：把已发车的旧单统一记为「已发送」且不发群，防止启用后把旧车重发一遍。"
+    }) + sInit();
+  }
+  function vData() {
+    return pageHero({
+      icon: "data", cat: "配置与维护", tone: "slate", title: "备份与迁移",
+      sub: "管理发送记录自动备份与恢复、跨电脑无密钥打包迁移、页面缓存清理以及本地 Excel 导出目录。"
+    }) + sData();
+  }
 
   function sAcc() {
     var ST = { online: ["sent", "在线"], expiring: ["check", "即将过期"], expired: ["red", "已过期"], nologin: ["red", "未登录"] };
-    return '<section class="card"><div class="bar"><h2>7 个账号</h2><div class="row"><button class="b1" data-a="checkAll"' + (S.busy.check ? " disabled" : "") + ">" + (S.busy.check ? "并发检测中…" : "全部检测一次") + "</button>"
-      + (S.busy.check ? '<button class="b-stop" data-a="cancelJobs" data-v="accounts">中止检测</button>' : "") + "</div></div>"
-      + table("acc", 940, [["平台", 10], ["账号 / 备注", 19], ["状态", 9], ["实际登录与说明", 33], ["操作", 29]], (S.accounts || []).map(function (a) {
+    var accs = S.accounts || [];
+    var nOn = accs.filter(function (a) { return a.status === "online"; }).length;
+    var nExp = accs.filter(function (a) { return a.status === "expiring"; }).length;
+    var nBad = accs.filter(needLogin).length;
+    var kpi = '<div class="kpi-row">'
+      + '<div class="kpi"><span class="kpi-lbl">已纳管账号</span><span class="kpi-val">' + accs.length + '</span><span class="kpi-sub">安得 2 · 恒安 3 · 敏思达 2</span></div>'
+      + '<div class="kpi ok"><span class="kpi-lbl">在线正常</span><span class="kpi-val">' + nOn + '</span><span class="kpi-sub">可直接联网获取数据</span></div>'
+      + '<div class="kpi ' + (nExp ? "warn" : "slate") + '"><span class="kpi-lbl">即将过期</span><span class="kpi-val">' + nExp + '</span><span class="kpi-sub">建议顺手续登</span></div>'
+      + '<div class="kpi ' + (nBad ? "bad" : "ok") + '"><span class="kpi-lbl">需要登录</span><span class="kpi-val">' + nBad + '</span><span class="kpi-sub">' + (nBad ? "点下方「登录」弹出独立窗口" : "全部账号凭据可用") + "</span></div>"
+      + "</div>";
+    return kpi + '<section class="scard tone-annto">' + secHead({
+      icon: "accounts", title: "三平台账号列表", pill: accs.length + " 个账号",
+      sub: "各自独立浏览器目录防串号，支持单账号清缓存换号"
+    })
+      + table("acc", 940, [["平台", 10], ["账号 / 备注", 19], ["状态", 9], ["实际登录与说明", 33], ["操作", 29]], accs.map(function (a) {
         var s = ST[a.status] || ["", a.status], w = a.loginState === "waiting", v = esc(a.platform + ":" + a.key);
         var t = w ? a.loginMessage || "等你在弹出的窗口里登录" : a.loginState === "failed" ? a.loginMessage : a.detail;
         if (!w && a.status === "online" && /尚未登录/.test(t)) t = "在线";
@@ -781,7 +888,7 @@
         var cleanDetail = a.loginUser ? String(t || "").replace("已登录：" + a.loginUser + " · ", "").replace("已登录：" + a.loginUser, "") : t;
         if (!w && who && (cleanDetail === "在线" || cleanDetail === "即将过期")) cleanDetail = "";
         var expireMeta = a.expireAt ? "到期 " + mdhm(a.expireAt) : (a.status === "online" ? "平台未提供到期时间" : "");
-        return "<tr><td>" + esc(a.platformLabel || PLAT[a.platform] || a.platform) + "</td><td><b>" + esc(a.name) + "</b>"
+        return "<tr><td>" + platTag(a.platform, a.platformLabel || PLAT[a.platform] || a.platform) + "</td><td><b>" + esc(a.name) + "</b>"
           + (a.remark && a.defaultName && a.remark !== a.defaultName ? ' <span class="s">(' + esc(a.defaultName) + ")</span>" : "")
           + '<div class="s">' + esc(a.scopeText) + '</div></td><td><span class="st ' + s[0] + '">' + esc(s[1]) + "</span></td><td" + (w || a.duplicateOf ? ' class="warn-t"' : "") + ">" + who + esc(cleanDetail)
           + '<div class="s">' + [a.checkedAt ? "上次检测 " + mdhm(a.checkedAt) : "", expireMeta].filter(Boolean).map(esc).join(" · ") + '</div></td><td><div class="row"><button class="b" data-a="login" data-v="' + v + '"' + (w ? " disabled" : "") + ">" + (w ? "等待登录" : a.status === "nologin" || a.status === "expired" ? "登录" : "重新登录")
@@ -794,13 +901,28 @@
   // 给接手人查的完整规则清单。内容来自后端 policy_catalog.py，只读
   function sPolicy() {
     if (!S.policy) return wait();
-    var pages = [["normal", "安得 · 普通中心"], ["qingshui", "安得 · 芜湖清水"], ["hengan", "恒安"], ["plan", "敏思达 · 待发计划"], ["records", "敏思达 · 发运记录"]];
-    return pages.map(function (p) {
-      return '<section class="card"><div class="bar"><h2>' + p[1] + "</h2></div>" + table("policy-" + p[0], 860, [["规则", 18], ["内容", 36], ["对谁生效", 16], ["为什么", 30]],
-        S.policy.rules.filter(function (r) { return r.page === p[0]; }).map(function (r) {
-          return "<tr><td><b>" + esc(r.title) + "</b></td><td>" + esc(r.short) + "</td><td>" + esc(r.scope) + "</td><td>" + esc(r.why) + "</td></tr>";
+    var pages = [
+      ["normal", "安得 · 普通中心", "tone-annto", "按车牌合车，齐套后自动发群"],
+      ["qingshui", "安得 · 芜湖清水", "tone-qs", "按真实司机合车，跨 2～3 天装车与拍照识别车牌"],
+      ["hengan", "恒安 · 恒快发", "tone-hengan", "三基地独立取数，14:00 / 22:00 双时段门槛"],
+      ["plan", "敏思达 · 待发计划", "tone-plan", "康佳与新飞未排车运单按区县合并，导出排车表"],
+      ["records", "敏思达 · 发运记录", "tone-konka", "康佳与新飞同车混装合并、已签收暂不补发与配载单去重"]
+    ];
+    var totalRules = S.policy.rules.length;
+    var jump = '<div class="jump-bar"><span class="jump-lbl">共 ' + totalRules + " 条生效规则 · 快捷定位</span>" + pages.map(function (p) {
+      var cnt = S.policy.rules.filter(function (r) { return r.page === p[0]; }).length;
+      return '<button type="button" class="jump-pill ' + p[2] + '" data-a="jumpTo" data-v="pol-' + p[0] + '">' + esc(p[1]) + "<i>" + cnt + "</i></button>";
+    }).join("") + "</div>";
+    return jump + pages.map(function (p) {
+      var rows = S.policy.rules.filter(function (r) { return r.page === p[0]; });
+      return '<section class="scard ' + p[2] + '" id="pol-' + p[0] + '">' + secHead({
+        icon: "policy", title: p[1], pill: rows.length + " 条规则", sub: p[3]
+      }) + table("policy-" + p[0], 860, [["规则名称", 19], ["具体做法", 36], ["适用范围", 15], ["为什么这样定", 30]],
+        rows.map(function (r, idx) {
+          return '<tr><td><i class="rule-idx">' + (idx + 1) + "</i><b>" + esc(r.title) + "</b></td><td>" + esc(r.short)
+            + '</td><td><span class="rule-scope">' + esc(r.scope) + '</span></td><td class="rule-why">' + esc(r.why) + "</td></tr>";
         })) + "</section>";
-    }).join("") + '<p class="s">这些规则只供查看，不能在页面上关闭。天数、时间和适用中心都从程序实际配置读取。</p>';
+    }).join("") + '<div class="callout"><div class="callout-hd">' + svg("info") + '<span>只读说明</span></div><div>这些规则由程序与自动化测试共同约束，只供查看核对，不能在页面上关闭。天数、时间点和适用中心均直接从程序实际配置读取。</div></div>';
   }
   function routes() {
     if (!S.routes) S.routes = JSON.parse(JSON.stringify((S.config && S.config.wecom.routes) || [])).map(function (r) {
@@ -811,7 +933,7 @@
     return S.routes;
   }
   function allSimUnits() {
-    return B.units("annto").concat(B.units("hengan"));
+    return B.units("annto").concat(B.units("hengan"), B.units("konka").filter(function (u) { return u.page === "records"; }));
   }
   function knownMetaSites() {
     var ms = (S.meta && S.meta.sites) || [];
@@ -821,11 +943,13 @@
     return (S.policy && S.policy.excelOnlySites) || (S.config && S.config.excelOnlySites) || ["佛山基干中心"];
   }
   function vGroups() {
-    return '<header class="head"><div><h1>分群与模拟发群</h1><div class="s">点选每个群负责的中心（唯一归属，已被别的群选走的自动变灰），下方实时预览每个群收到的模拟消息。</div></div>'
-      + (S.config ? '<div class="row"><button class="b" data-a="rtAdd">+ 新建群</button>'
+    return pageHero({
+      icon: "groups", cat: "发群与任务", tone: "annto", title: "分群与模拟发群",
+      sub: "点选每个群负责的中心或业务（唯一归属，已被别的群选走的自动变灰），下方实时预览每个群收到的模拟消息。",
+      actions: S.config ? '<button class="b" data-a="rtAdd">+ 新建群</button>'
         + (S.rtDirty ? '<button class="b" data-a="rtUndo">放弃修改</button>' : "")
-        + '<button class="b1" data-a="rtSave"' + (S.rtDirty ? "" : " disabled") + ">保存分群规则</button></div>" : "")
-      + "</header>" + sGrp(true);
+        + '<button class="b1" data-a="rtSave"' + (S.rtDirty ? "" : " disabled") + ">保存分群规则</button>" : ""
+    }) + sGrp(true);
   }
   function sGrp(standalone) {
     if (!S.config) return wait();
@@ -855,7 +979,8 @@
       var gname = String(r.groupName || "").trim();
       var pickedCnt = pool.filter(function (s) { return own.owners[s.key] === i; }).length + extras.length;
       var siteWord = { annto: "中心", hengan: "基地", konka: "业务" }[plat] || "站点";
-      return '<article class="card grp-card">'
+      var cardCls = { annto: "p-annto", hengan: "p-hengan", konka: "p-konka" }[plat] || "p-all";
+      return '<article class="card grp-card ' + cardCls + '">'
         + '<div class="grp-hd"><input class="in grp-name" id="rt-' + i + '-groupName" data-rt="' + i + '" data-k="groupName" aria-label="群名" placeholder="输入群名，如 华东群" value="' + esc(r.groupName) + '">'
         + '<select class="in grp-plat" id="rt-' + i + '-platform" data-rt="' + i + '" data-k="platform" aria-label="平台">'
         + platOpts.map(function (p) { return '<option value="' + p[0] + '"' + (plat === p[0] ? " selected" : "") + ">" + p[1] + "</option>"; }).join("")
@@ -897,16 +1022,20 @@
       return arr.slice().sort(function (a, b) { return (ord[a.bucket] - ord[b.bucket]) || String(b.unit.time || "").localeCompare(String(a.unit.time || "")); });
     };
 
-    h += '<section class="card pad col sim-box"><div class="row between"><div><h2>模拟发群预览' + (S.ov && S.ov.testMode ? ' <span class="mini">测试模式 · 不会真发</span>' : "") + '</h2>'
-      + '<div class="s">基于当前已获取的数据（安得 ' + B.units("annto").length + " 车 · 恒安 " + B.units("hengan").length + " 趟），实时模拟各个群会收到的消息。</div></div>"
-      + '<div class="vseg" role="group" aria-label="模拟范围">'
-      + [["all", "全部 " + totAll], ["ready", "可发 " + totReady], ["held", "暂不可发 " + totHeld], ["sent", "已发送 " + totSent]].map(function (t) {
-        return '<button data-a="simScope" data-v="' + t[0] + '" aria-pressed="' + (S.simScope === t[0]) + '">' + t[1] + "</button>";
-      }).join("") + "</div></div>";
+    var kkSimCount = B.units("konka").filter(function (u) { return u.page === "records"; }).length;
+    h += '<section class="scard tone-slate sim-box">' + secHead({
+      icon: "send", title: "模拟发群预览",
+      pill: S.ov && S.ov.testMode ? "测试模式 · 不会真发" : "共 " + totAll + " 条",
+      sub: "基于当前已获取的数据（安得 " + B.units("annto").length + " 车 · 恒安 " + B.units("hengan").length + " 趟 · 敏思达 " + kkSimCount + " 车），实时模拟各群消息",
+      actions: '<div class="vseg" role="group" aria-label="模拟范围">'
+        + [["all", "全部 " + totAll], ["ready", "可发 " + totReady], ["held", "暂不可发 " + totHeld], ["sent", "已发送 " + totSent]].map(function (t) {
+          return '<button data-a="simScope" data-v="' + t[0] + '" aria-pressed="' + (S.simScope === t[0]) + '">' + t[1] + "</button>";
+        }).join("") + "</div>"
+    }) + '<div class="sec-body">';
 
     if (!totAll) {
-      h += '<div class="blank">当前还没有拉取到安得或恒安数据，先获取一次数据就能在这里实时看各群的模拟发群效果。<div class="row" style="justify-content:center;margin-top:12px">'
-        + '<button class="b1" data-a="go" data-v="annto">去安得页获取数据</button><button class="b" data-a="go" data-v="hengan">去恒安页获取数据</button></div></div>';
+      h += '<div class="blank">当前还没有拉取到安得、恒安或敏思达数据，先获取一次数据就能在这里实时看各群的模拟发群效果。<div class="row" style="justify-content:center;margin-top:12px">'
+        + '<button class="b1" data-a="go" data-v="annto">去安得页获取数据</button><button class="b" data-a="go" data-v="hengan">去恒安页获取数据</button><button class="b" data-a="go" data-v="konka">去敏思达页获取数据</button></div></div>';
     } else {
       var gChips = '<div class="sg"><span class="sg-lbl">查看分群</span><button data-a="simGroup" data-v="all" aria-pressed="' + (S.simGroup === "all") + '">全部群（' + sim.groups.length + "）</button>"
         + sim.groups.map(function (g) {
@@ -944,25 +1073,32 @@
       }
       h += "</div>";
     }
-    return h + "</section>";
+    return h + "</div></section>";
   }
 
   function sPush() {
     if (!S.config || !S.ov) return S.ovErr ? '<p class="card blank">' + esc(S.ovErr) + "</p>" : wait();
     var d = S.config.dailyPush, hc = S.hengan && S.hengan.config, test = S.ov.testMode, mode = fv("dpMode", d.mode || "interval"), rng = fv("dpRange", d.range);
     var sw = function (k, on) { return test && !on ? '<label class="ck"><input type="checkbox" disabled>定时推送（测试模式下打不开）</label>' : check(k, on, "定时推送"); };
-    return '<section class="card pad col"><h2>安得</h2>' + sw("dpOn", !!d.enabled) + '<div class="col" style="gap:10px">'
+    return '<div class="two-col">'
+      + '<section class="scard tone-annto">' + secHead({ icon: "tasks", title: "安得定时推送", pill: d.enabled ? "已开启" : "未开启", sub: "按间隔或每天固定时间自动巡检" })
+      + '<div class="sec-body">' + sw("dpOn", !!d.enabled) + '<div class="col" style="gap:10px">'
       + field("f-dpMode", "什么时候获取", seg("dpMode", [["interval", "每隔一段时间"], ["daily", "每天固定时间"]], mode))
       + '<div class="grid">' + (mode === "daily" ? field("f-dpTime", "几点", input("dpTime", d.time || "06:30", 'type="time"')) : field("f-dpEvery", "间隔（分钟，5 到 1440）", input("dpEvery", d.intervalMinutes || 120, 'type="number" min="5" max="1440"'))) + "</div>"
       + field("f-dpRange", "获取哪几天", seg("dpRange", [["last3d", "近 3 天（建议）"], ["last7d", "近 7 天"], ["today", "今天"], ["yesterday", "昨天"]], rng)) + "</div>"
       + (/^(today|yesterday)$/.test(rng) ? '<div class="alert">只查一天会漏车：芜湖清水一车货可能装 2～3 天，会被拆散；跨零点确认的车也会漏。建议改成近 3 天，发过的不会重发。</div>' : "")
       + ((d.statusCodes || []).length || d.includePending === false ? '<div class="alert">现在的设置只取部分单据，整车可能缺单。保存后会改为取全部单据，再由规则判断能不能发。</div>' : "")
-      + check("dpEmpty", d.notifyWhenEmpty !== false, "没有新车时也回一条") + '<div><button class="b1" data-a="savePush">保存安得设置</button></div></section>'
-      + (hc ? '<section class="card pad col"><h2>恒安</h2>' + sw("hpOn", !!hc.dailyPush.enabled) + '<div class="grid">' + field("f-hpT1", "第一次", input("hpT1", hc.dailyPush.times[0] || "14:00", 'type="time" max="' + hc.dailyPush.latest + '"')) + field("f-hpT2", "第二次", input("hpT2", hc.dailyPush.times[1] || "22:00", 'type="time" max="' + hc.dailyPush.latest + '"')) + "</div>"
+      + check("dpEmpty", d.notifyWhenEmpty !== false, "没有新车时也回一条") + '<div><button class="b1" data-a="savePush">保存安得设置</button></div></div></section>'
+      + (hc ? '<section class="scard tone-hengan">' + secHead({ icon: "tasks", title: "恒安定时推送", pill: hc.dailyPush.enabled ? "已开启" : "未开启", sub: "固定一天两次，次日不补发" })
+        + '<div class="sec-body">' + sw("hpOn", !!hc.dailyPush.enabled) + '<div class="grid">' + field("f-hpT1", "第一次", input("hpT1", hc.dailyPush.times[0] || "14:00", 'type="time" max="' + hc.dailyPush.latest + '"')) + field("f-hpT2", "第二次", input("hpT2", hc.dailyPush.times[1] || "22:00", 'type="time" max="' + hc.dailyPush.latest + '"')) + "</div>"
         + '<p class="s">固定一天两次，次日不自动补发。最晚填 ' + esc(hc.dailyPush.latest) + "：程序会随机延后最多 5 分钟，再晚可能跨过零点漏发。第二次之后才发车的，在恒安页提示人工发。</p>"
         + (hc.dailyPush.timesWarning ? '<div class="alert">现在保存的时间是 ' + esc(hc.dailyPush.times.join("、")) + "。" + esc(hc.dailyPush.timesWarning) + "</div>" : "")
-        + check("hpEmpty", !!hc.dailyPush.notifyWhenEmpty, "没有新车时也回一条") + '<div><button class="b1" data-a="savePushHg">保存恒安设置</button></div></section>' : '<section class="card pad"><h2>恒安</h2><p class="s">获取过一次恒安后，这里可以设置每天几点推送。</p></section>')
-      + '<section class="card pad col" style="gap:6px"><b>没有新车时，每个群只按自己平台的结果回一条</b><span>都获取到了、确实没有新车：发“无新发货信息”。</span><span>有账号失效或获取失败：发“本轮数据不完整”，并写明是哪个账号。</span><span class="s">敏思达（康佳 / 新飞）当前只展示，没有定时推送。</span></section>';
+        + check("hpEmpty", !!hc.dailyPush.notifyWhenEmpty, "没有新车时也回一条") + '<div><button class="b1" data-a="savePushHg">保存恒安设置</button></div></div></section>'
+        : '<section class="scard tone-hengan">' + secHead({ icon: "tasks", title: "恒安定时推送", pill: "待初始化" }) + '<div class="sec-body"><p class="s">获取过一次恒安后，这里可以设置每天几点推送。</p></div></section>')
+      + '</div><div class="callout warm"><div class="callout-hd">' + svg("info") + '<span>没有新车时的空回执说明</span></div>'
+      + '<div>• 全部账号获取成功、确实没有新车：按平台分别回发「无新发货信息」。</div>'
+      + '<div>• 有账号失效或获取失败：改发「本轮数据不完整」，并写明具体是哪个账号。</div>'
+      + '<div class="s">敏思达（康佳 / 新飞）支持在敏思达页手动核对并群发，没有定时推送，也不会由安得代发空回执。</div></div>';
   }
 
   var RULE_CONDS = [
@@ -982,18 +1118,26 @@
     if (!S.rules) return wait();
     var c = S.rules.custom || [], n = S.rules.builtinCounts || {}, pv = S.rulePv, r = S.rule, h = "";
     var sc = { all: "全部平台", wuhu: "仅芜湖" };
-    h += '<section class="card"><div class="bar"><h2>自己加的规则</h2><div class="row"><button class="b" data-a="rulesReload">重新读取规则文件</button><button class="b1" data-a="ruleNew">补一条规则</button></div></div>'
+    var biTotal = Number(n.wuhu || 0) + Number(n.hub || 0) + Number(n.ac || 0) + Number(n.bingxi || 0);
+    h += '<div class="kpi-row">'
+      + '<div class="kpi"><span class="kpi-lbl">自己加的规则</span><span class="kpi-val">' + c.length + '</span><span class="kpi-sub">在用 ' + c.filter(function (x) { return x.enabled; }).length + " 条 · 优先于自带规则</span></div>"
+      + '<div class="kpi slate"><span class="kpi-lbl">自带内置规则</span><span class="kpi-val">' + biTotal + '</span><span class="kpi-sub">芜湖 ' + (n.wuhu || 0) + " · 客户仓 " + (n.hub || 0) + " · 空调 " + (n.ac || 0) + " · 冰洗 " + (n.bingxi || 0) + "</span></div>"
+      + "</div>";
+    h += '<section class="scard tone-annto">' + secHead({
+      icon: "alias", title: "自己加的规则", pill: c.length + " 条",
+      sub: "优先于自带规则生效；改简称不会让已发过的车重发"
+    })
       + (c.length ? table("rule", 860, [["如果：适用平台", 10], ["收货城市", 9], ["地址关键词", 25], ["收货客户", 14], ["→ 就写成（仓库简称）", 17], ["状态", 8], ["操作", 17]], c.map(function (x) {
         return "<tr><td>" + esc(sc[x.scope] || x.scope) + "</td><td>" + esc(x.city || "不限") + "</td><td>" + esc([x.any_kw && "含其一：" + x.any_kw, x.all_kw && "同时含：" + x.all_kw].filter(Boolean).join("；") || "-") + "</td><td>" + esc(x.recv_kw || "-")
           + '</td><td><span class="rule-arrow">→</span><b>' + esc(x.name) + "</b></td><td>" + (x.enabled ? '<span class="st sent">在用</span>' : '<span class="st">停用</span>')
           + '</td><td><div class="row" style="gap:4px 14px"><button class="lk" data-a="ruleEdit" data-v="' + x.id + '">修改</button><button class="lk" data-a="ruleSwitch" data-v="' + x.id + '">' + (x.enabled ? "停用" : "启用") + '</button><button class="lk bad-t" data-a="ruleDel" data-v="' + x.id + '">删除</button></div></td></tr>';
       })) : '<p class="blank">还没有自己加的规则，现在用的都是自带规则。</p>')
-      + '<p class="s note">自己加的规则比自带规则优先。改简称不会让已发过的车重发。恒安的仓库名按系统固定写法，不走这张表。</p></section>';
+      + '<p class="s note">恒安的仓库名按系统固定写法，不走这张表。</p></section>';
     if (r) {
       var scopeOpts = [["all", "全部平台"], ["wuhu", "仅芜湖"]];
       if (r.scope && !sc[r.scope]) scopeOpts.push([r.scope, r.scope]);
-      h += '<section class="card pad col"><h2>' + (r.id ? "修改仓库简称规则" : "补一条仓库简称规则") + '</h2>'
-        + '<div class="rule-flow">'
+      h += '<section class="scard tone-ok">' + secHead({ icon: "alias", title: r.id ? "修改仓库简称规则" : "补一条仓库简称规则", pill: "如果 → 就写成" })
+        + '<div class="sec-body"><div class="rule-flow">'
         + '<div class="rule-if"><div class="rule-step"><em>如果</em>订单满足以下条件</div>'
         + '<div class="grid">' + RULE_CONDS.map(function (f) {
           return field("rl-" + f[0], f[1], '<input class="in" id="rl-' + f[0] + '" data-rule="' + f[0] + '" placeholder="' + f[2] + '" value="' + esc(r[f[0]]) + '">');
@@ -1006,92 +1150,137 @@
       if (pv) h += "<div><b>" + (pv.affectedCount ? "当前安得的车里有 " + pv.affectedCount + " 条消息会变" : "当前安得的车里没有消息会变") + '</b></div>' + (pv.affected.length ? '<div class="inner scroll">' + table("pv", 600, [["车牌", 18], ["现在", 20], ["→ 改成", 20], ["地址", 42]], pv.affected.map(function (a) {
         return '<tr><td class="pl">' + esc(a.plate) + "</td><td>" + esc(a.before) + '</td><td><span class="rule-arrow">→</span><b>' + esc(a.after) + "</b></td><td>" + esc(a.addr) + "</td></tr>";
       })) + "</div>" : "");
-      h += "</section>";
+      h += "</div></section>";
     }
-    return h + '<section class="card"><details open><summary class="pad" style="cursor:pointer;font-weight:600">自带规则 ' + (Number(n.wuhu || 0) + Number(n.hub || 0) + Number(n.ac || 0) + Number(n.bingxi || 0)) + ' 条<span class="s" style="font-weight:400">　芜湖 ' + (n.wuhu || 0) + "，客户仓 " + (n.hub || 0) + "，空调 " + (n.ac || 0) + "，冰洗 " + (n.bingxi || 0) + "</span></summary>"
+    return h + '<section class="scard tone-slate"><details open><summary class="sec-hd"><div class="sec-hd-l"><span class="sec-ic">' + svg("alias") + '</span><h2>自带内置规则</h2><span class="cnt-pill">' + biTotal + ' 条</span><span class="sec-sub">芜湖 ' + (n.wuhu || 0) + " · 客户仓 " + (n.hub || 0) + " · 空调 " + (n.ac || 0) + " · 冰洗 " + (n.bingxi || 0) + "</span></div></summary>"
       + table("bi", 600, [["如果：收货城市", 14], ["地址关键词", 58], ["→ 就写成（仓库简称）", 28]], (S.rules.builtinSample || []).map(function (x) { return "<tr><td>" + esc(x.city || "不限") + "</td><td>" + esc((x.any || []).join("、")) + '</td><td><span class="rule-arrow">→</span><b>' + esc(x.name) + "</b></td></tr>"; })) + '<p class="s note">这里列出前 40 条。</p></details></section>';
   }
 
   function sBot() {
     if (!S.config) return wait();
     var w = S.config.wecom, st = (S.ov && S.ov.wecom.service.state) || "", test = S.ov && S.ov.testMode;
-    return '<section class="card pad col"><div><h2>企业微信机器人</h2><div>' + (test ? "未连接。测试模式下不会连接。" : st === "connected" ? '<span class="ok-t b7">已连接</span>' : '<span class="bad-t b7">没连上</span>，请检查下面的设置。') + '</div></div><div class="grid">'
+    return '<div class="two-col">'
+      + '<section class="scard tone-konka">' + secHead({
+        icon: "bot", title: "企业微信机器人连接",
+        pill: test ? "测试模式" : st === "connected" ? "已连接" : "未连接",
+        sub: test ? "测试模式下不会连入线上企业微信" : st === "connected" ? "长连接在线，可收发群消息与口令" : "请检查下方 BotID 与 Secret"
+      }) + '<div class="sec-body"><div class="grid">'
       + field("f-botId", "机器人 BotID", input("botId", w.botId, 'autocomplete="off"')) + field("f-secret", "机器人 Secret", input("secret", "", 'type="password" autocomplete="new-password" placeholder="' + (w.hasSecret ? "已填，不改就留空" : "还没填") + '"'))
       + field("f-hook", "备用群机器人地址", input("hook", "", 'type="password" autocomplete="new-password" placeholder="' + (w.hasWebhook ? "已填，不改就留空" : "可以不填") + '"')) + field("f-allow", "哪些人可以用口令", input("allow", (w.allowedUserIds || []).join("、"), 'placeholder="企业微信 userid，用顿号隔开"')) + "</div>"
-      + '<div><button class="b1" data-a="saveBot">保存</button></div></section>'
-      + '<section class="card pad col"><div><label for="f-cmd" class="b7">试一条群口令</label><div class="row" style="margin-top:6px">' + input("cmd", "状态", 'style="flex:0 1 320px"') + '<button class="b" data-a="cmd"' + (S.busy.cmd ? " disabled" : "") + ">" + (S.busy.cmd ? "执行中…" : "看看会回什么") + '</button></div><div class="s" style="margin-top:6px">例如：状态、分群、帮助、导出。只在这里显示，不发群。“导出”会真的去查一次安得。</div></div>'
-      + (S.cmdOut ? '<div class="pre">' + esc(S.cmdOut) + "</div>" : "") + "</section>";
+      + '<div><button class="b1" data-a="saveBot">保存机器人配置</button></div></div></section>'
+      + '<section class="scard tone-slate">' + secHead({ icon: "terminal", title: "试一条群口令", pill: "本机模拟 · 不发群", sub: "输入口令查看机器人回复内容" })
+      + '<div class="sec-body"><div class="row">' + input("cmd", "状态", 'style="flex:1 1 200px"') + '<button class="b1" data-a="cmd"' + (S.busy.cmd ? " disabled" : "") + ">" + (S.busy.cmd ? "执行中…" : "看看会回什么") + "</button></div>"
+      + '<div class="row"><span class="s">常用口令：</span>' + ["状态", "分群", "帮助"].map(function (c) {
+        return '<button type="button" class="sb" data-a="cmdPick" data-v="' + c + '">' + c + "</button>";
+      }).join("") + '</div><div class="s">“导出”会真的去查一次安得，其余口令只做本地状态展示，绝不发群。</div>'
+      + (S.cmdOut ? '<div class="cmd-out">' + esc(S.cmdOut) + "</div>" : '<div class="blank" style="padding:18px 12px">点击上方按钮，在这里直接预览机器人的文字回复。</div>') + "</div></section></div>";
   }
 
-  // 会被标记的车：和后端一样，安得看有没有发车时间，恒安看是不是已经发车
+  // 会被标记的车：和后端一样，安得看有没有发车时间，恒安看是不是已经发车，敏思达看已发车且未签收可发
   function initRows() {
-    return items().filter(function (v) {
+    var list = items().filter(function (v) {
       return S.init.plats[v.x.platform] && !v.x.isResend && (v.x.platform === "annto" ? !!v.x.time : v.x.platform === "hengan" && v.x.canSend);
     });
+    if (S.init.plats.konka) {
+      B.units("konka").forEach(function (u) {
+        if (u.page === "records" && u.code === "ready") {
+          list.push({ x: { platform: "konka", plate: u.plate || "没有车牌", accountName: u.account, site: u.site, time: u.time, isHeld: false }, tag: u.label });
+        }
+      });
+    }
+    return list;
   }
   function sInit() {
     if (!S.ov) return S.ovErr ? '<p class="card blank">' + esc(S.ovErr) + "</p>" : wait();
-    var I = S.init, ps = ["annto", "hengan"], miss = [];
+    var I = S.init, ps = ["annto", "hengan", "konka"], miss = [];
     ps.forEach(function (p) {
       if (!I.plats[p]) return;
       if (metaOf(p).empty) miss.push(PLAT[p] + "尚未获取");
       else if (p === "annto" && S.annto && S.annto.coverageComplete === false) miss.push("安得账号尚未获取完整");
       else if (p === "hengan" && S.hengan && (S.hengan.coverageComplete === false ||
           (S.hengan.coverageComplete == null && (S.hengan.baseKeys || []).length))) miss.push("恒安基地尚未获取完整");
+      else if (p === "konka" && S.konka && S.konka.complete === false) miss.push("敏思达账号尚未获取完整");
       var g = gaps(p);
       g.bad.forEach(function (a) { miss.push(accName(a) + "未登录"); });
       g.errs.forEach(function (e) { miss.push(e); });
     });
-    var h = '<section class="card pad col" style="gap:16px;max-width:900px"><div><h2 style="font-size:17px;margin-bottom:4px">把旧车记为已发送</h2><div>换到这台电脑接管时用一次：把之前已经发车的记为“已发送”，不发群。这样启用后不会把旧车再发一遍。</div></div>';
+    var steps = [["选择平台与日期", "先确保旧车都已获取到"], ["预览待标车辆", "逐车核对，绝不发群"], ["完成接管标记", "自动留备份，随时可撤销"]];
+    var bar = '<div class="steps-bar">' + steps.map(function (st, idx) {
+      var cls = I.step > idx ? "done" : I.step === idx ? "cur" : "";
+      return '<div class="step-item ' + cls + '"><span class="step-no">' + (I.step > idx ? "✓" : idx + 1) + "</span><div><b>" + st[0] + "</b><small>" + st[1] + "</small></div></div>";
+    }).join("") + "</div>";
     var gapBox = miss.length ? '<div class="alert"><span><b>有车会漏标：</b>' + esc(miss.join("；")) + '。请确认登录后获取全部账号，避免漏标或重发。</span><div class="row"><button class="b" data-a="go" data-v="accounts">去登录</button></div></div>' : "";
-    if (corrupt()) return h + '<div class="alert">发送记录读不出来，恢复之后才能做首次接管。</div></section>';
+    if (corrupt()) return bar + '<section class="scard tone-warn">' + secHead({ icon: "init", title: "暂时无法执行首次接管", pill: "记录异常" }) + '<div class="sec-body"><div class="alert">发送记录读不出来，恢复之后才能做首次接管。</div></div></section>';
+    var h = bar + '<section class="scard tone-warn">' + secHead({
+      icon: "init", title: I.step === 0 ? "第 1 步 · 选择要标记旧车的平台" : I.step === 1 ? "第 2 步 · 核对待标记车辆清单" : "第 3 步 · 首次接管已完成",
+      pill: "第 " + (I.step + 1) + " / 3 步", sub: "只写本地已发送记录，绝不向企微发消息"
+    }) + '<div class="sec-body">';
     if (I.step === 0) {
-      h += '<div><b>只会标记已经获取到的车</b><p>同事最近几天发过的车都要先获取出来，没获取到的日期不会标记。</p></div>' + ps.map(function (p) {
-        return '<label class="ck"><input type="checkbox" data-c="initPlat" data-v="' + p + '" id="ip-' + p + '"' + (I.plats[p] ? " checked" : "") + ">" + PLAT[p] + '<span class="s">' + esc(whenText(metaOf(p))) + "</span></label>";
-      }).join("") + gapBox + '<div class="row"><button class="b" data-a="initQuery" data-v="3"' + (S.busy.query ? " disabled" : "") + ">" + (S.busy.query ? "获取中…" : "获取近 3 天") + '</button><button class="b" data-a="initQuery" data-v="7"' + (S.busy.query ? " disabled" : "") + '>获取近 7 天</button><button class="b1" data-a="initLook"' + (I.plats.annto || I.plats.hengan ? "" : " disabled") + ">先看会标记哪些车</button></div>";
+      h += '<div><b>只会标记已经获取到的车</b><div class="s">同事最近几天发过的车都要先获取出来，没获取到的日期不会标记。</div></div>'
+        + '<div class="init-plats">' + ps.map(function (p) {
+          var on = !!I.plats[p];
+          return '<label class="init-plat p-' + p + (on ? " on" : "") + '"><div class="row between"><span class="ck"><input type="checkbox" data-c="initPlat" data-v="' + p + '" id="ip-' + p + '"' + (on ? " checked" : "") + '>' + platTag(p) + '</span><span class="s">' + (on ? "本次包含" : "跳过") + '</span></div><div class="s">' + esc(whenText(metaOf(p))) + "</div></label>";
+        }).join("") + "</div>" + gapBox
+        + '<div class="row"><button class="b" data-a="initQuery" data-v="3"' + (S.busy.query ? " disabled" : "") + ">" + (S.busy.query ? "获取中…" : "获取近 3 天") + '</button><button class="b" data-a="initQuery" data-v="7"' + (S.busy.query ? " disabled" : "") + '>获取近 7 天</button><button class="b1" data-a="initLook"' + (I.plats.annto || I.plats.hengan || I.plats.konka ? "" : " disabled") + ">下一步：先看会标记哪些车</button></div>";
     } else if (I.step === 1) {
       var rows = initRows(), held = rows.filter(function (v) { return v.x.isHeld; }).length;
-      h += "<div><b>会把 " + rows.length + ' 车记为已发送</b><span style="color:#56626A">，还没发车的不动，发车后照常处理。</span></div>'
+      h += "<div><b>会把 " + rows.length + ' 车记为已发送</b><span class="s" style="margin-left:8px">还没发车和已签收不补发的不动，发车后照常处理。</span></div>'
         + (held ? '<div class="alert">其中 ' + held + " 车安得记录未齐套。标记后剩下的单装车了也不会自动发，需要的话请到“已发送”里重发。</div>" : "") + gapBox
-        + (rows.length ? '<div class="inner scroll" data-scr="initBox">' + table("init", 560, [["车牌", 22], ["平台 / 发货地", 38], ["发车", 18], ["现在的状态", 22]], rows.map(function (v) {
-          return '<tr><td class="pl">' + esc(v.x.plate) + "</td><td>" + esc(v.x.platform === "annto" ? "安得" + v.x.accountName + "，" + v.x.site : "恒安，" + v.x.site) + '</td><td class="w">' + esc(mdhm(v.x.time)) + '</td><td class="' + (v.x.isHeld ? "warn-t" : "") + '">' + (v.x.isHeld ? "未齐套" : esc(v.tag)) + "</td></tr>";
-        })) + "</div>" : "")
+        + (rows.length ? '<div class="inner scroll" data-scr="initBox">' + table("init", 560, [["平台", 12], ["车牌", 20], ["账号 / 发货地", 32], ["发车", 16], ["现在的状态", 20]], rows.map(function (v) {
+          var place = v.x.platform === "annto" ? v.x.accountName + " · " + v.x.site : v.x.platform === "konka" ? v.x.accountName + " · " + v.x.site : v.x.site;
+          return "<tr><td>" + platTag(v.x.platform) + '</td><td class="pl">' + esc(v.x.plate) + "</td><td>" + esc(place) + '</td><td class="w">' + esc(mdhm(v.x.time)) + '</td><td class="' + (v.x.isHeld ? "warn-t" : "") + '">' + (v.x.isHeld ? "未齐套" : esc(v.tag)) + "</td></tr>";
+        })) + "</div>" : '<p class="blank">当前没有需要标记的待发旧车。</p>')
         + check("initStop", false, "同事那台电脑已经停止发送", 'data-draw="1"') + (miss.length ? check("initMiss", false, "我知道上面这些账号的旧车没有标记", 'data-draw="1"') : "")
-        + '<div class="row"><button class="b1" data-a="initGo"' + (rows.length && fv("initStop") && (!miss.length || fv("initMiss")) && !S.busy.init ? "" : " disabled") + ">" + (S.busy.init ? "标记中…" : "记为已发，不发群") + '</button><button class="b" data-a="initBack">返回</button></div>';
+        + '<div class="row"><button class="b1" data-a="initGo"' + (rows.length && fv("initStop") && (!miss.length || fv("initMiss")) && !S.busy.init ? "" : " disabled") + ">" + (S.busy.init ? "标记中…" : "确认记为已发（不发群）") + '</button><button class="b" data-a="initBack">返回上一步</button></div>';
     } else {
-      h += '<div class="init-done">' + esc(I.msg) + '</div><div class="row">' + (I.snap ? '<button class="b" data-a="initUndo"' + (S.busy.restore ? " disabled" : "") + ">撤销这次标记</button>" : "") + '<button class="b" data-a="go" data-v="annto">查看安得数据</button></div>';
+      h += '<div class="init-done">' + esc(I.msg) + '</div><div class="row">' + (I.snap ? '<button class="b" data-a="initUndo"' + (S.busy.restore ? " disabled" : "") + ">撤销这次标记</button>" : "") + '<button class="b1" data-a="go" data-v="annto">查看安得数据</button></div>';
     }
-    return h + "</section>";
+    return h + "</div></section>";
   }
 
   function sData() {
     var l = S.ov && S.ov.ledger, r = S.records, hc = S.hengan && S.hengan.config, p = S.imp;
     if (!l) return S.ovErr ? '<p class="card blank">' + esc(S.ovErr) + "</p>" : wait();
     var bk = l.backups || [];
-    var h = '<section class="card"><div class="bar"><div><h2>发送记录备份</h2><span class="s">记着哪些车发过。每次更新前自动备份，保留最近 8 份。</span></div><button class="b" data-a="backup"' + (l.corrupt ? " disabled" : "") + ">现在备份一份</button></div>"
-      + (bk.length ? '<div class="scroll" data-scr="bkBox">' + table("bk", 560, [["备份时间", 30], ["文件", 36], ["大小", 14], ["操作", 20]], bk.map(function (b) {
-        return '<tr><td class="w">' + esc(b.mtime) + (b.latest ? '<span class="s">　最新</span>' : "") + "</td><td>" + esc(b.name) + "</td><td>" + size(b.size) + '</td><td><button class="lk" data-a="restore" data-v="' + esc(b.name) + '">恢复到这一份</button></td></tr>';
+    var h = '<div class="two-col">'
+      + '<section class="scard tone-annto">' + secHead({
+        icon: "data", title: "发送记录备份", pill: bk.length + " 份备份",
+        sub: "每次更新前自动备份，保留最近 8 份",
+        actions: '<button class="b" data-a="backup"' + (l.corrupt ? " disabled" : "") + ">现在备份一份</button>"
+      })
+      + (bk.length ? '<div class="scroll" data-scr="bkBox">' + table("bk", 480, [["备份时间", 30], ["文件", 36], ["大小", 14], ["操作", 20]], bk.map(function (b) {
+        return '<tr><td class="w">' + esc(b.mtime) + (b.latest ? ' <span class="mini ok">最新</span>' : "") + "</td><td>" + esc(b.name) + "</td><td>" + size(b.size) + '</td><td><button class="lk" data-a="restore" data-v="' + esc(b.name) + '">恢复到这一份</button></td></tr>';
       })) + "</div>" : '<p class="blank">还没有备份。</p>') + "</section>";
-    h += '<section class="card pad col"><div><h2>换电脑：打包和导入</h2><p>把发送记录和简称规则带到另一台电脑，已发过的车不会重发。包里没有密码、登录信息和企业微信密钥。</p></div>'
-      + '<div class="row"><button class="b" data-a="bundle"' + (S.busy.bundle || l.corrupt ? " disabled" : "") + ">" + (S.busy.bundle ? "打包中…" : "打包这台电脑的记录") + "</button>" + (S.bundle ? '<span class="brk">已生成：' + esc(S.bundle) + '</span><button class="lk" data-a="dir" data-v="' + esc(S.bundle) + '">打开所在目录</button>' : "") + "</div>"
+    h += '<section class="scard tone-hengan">' + secHead({
+      icon: "folder", title: "换电脑：打包和导入", pill: "不含密码与密钥",
+      sub: "把发送记录和仓库简称规则无损迁移到另一台电脑"
+    }) + '<div class="sec-body">'
+      + '<div class="row"><button class="b1" data-a="bundle"' + (S.busy.bundle || l.corrupt ? " disabled" : "") + ">" + (S.busy.bundle ? "打包中…" : "打包这台电脑的记录") + "</button>" + (S.bundle ? '<span class="brk s">已生成：' + esc(S.bundle) + '</span><button class="lk" data-a="dir" data-v="' + esc(S.bundle) + '">打开所在目录</button>' : "") + "</div>"
       + field("f-imp", "导入别的电脑的记录", input("imp", "", 'placeholder="迁移包 .zip，或同事电脑上的 .cache 文件夹，填完整路径"')) + '<div><button class="b" data-a="impLook"' + (S.busy.imp || l.corrupt ? " disabled" : "") + ">" + (S.busy.imp ? "读取中…" : "先看会加进来多少") + "</button></div>";
     if (p) {
-      h += '<div class="inner">' + table("imp", 460, [["", 34], ["包里有", 22, 1], ["新增", 22, 1], ["更新", 22, 1]], [["安得发送记录", p.annto], ["恒安发送记录", p.hengan], ["司机固定车号", p.driverFix]].map(function (x) {
+      var impRows = [["安得发送记录", p.annto], ["恒安发送记录", p.hengan]].concat(p.konka ? [["敏思达发送记录", p.konka]] : []).concat([["司机固定车号", p.driverFix]]);
+      h += '<div class="inner">' + table("imp", 420, [["类别", 34], ["包里有", 22, 1], ["新增", 22, 1], ["更新", 22, 1]], impRows.map(function (x) {
         return "<tr><td>" + x[0] + '</td><td class="n">' + x[1].incoming + '</td><td class="n">' + x[1].added + '</td><td class="n">' + x[1].updated + "</td></tr>";
       }).concat(['<tr><td>简称规则</td><td class="n">' + p.customRules.incoming + '</td><td class="n">' + (p.customRules.added == null ? "导入时去重" : p.customRules.added) + '</td><td class="n">0</td></tr>'])) + "</div>"
         + (p.dryRun ? '<div class="row"><button class="b1" data-a="impGo"' + (S.busy.imp ? " disabled" : "") + '>确认导入</button><span class="s">只会合并，不会冲掉这台电脑已有的记录；导入前会自动备份。</span></div>' : '<div class="done">' + esc(p.message) + "</div>");
     }
-    h += '</section><section class="card pad col"><h2>清空页面上的当前数据</h2><p>只清空页面缓存，不影响发送记录、Excel 和登录状态。</p><div class="row">' + ["annto", "hengan", "konka"].map(function (x) {
-      return '<button class="b" data-a="clearView" data-v="' + x + '"' + (S.busy.query ? " disabled" : "") + ">清空" + PLAT[x] + "</button>";
-    }).join("") + "</div>";
-    h += '</section><section class="card pad col"><h2>Excel 存在哪里</h2><div class="brk"><b>安得</b>　' + esc(r ? r.exportDirs.annto : "") + '<div class="s">安得目录要在 config.json 的 localExportDir 里改，改完重启操作台。</div></div>'
-      + (hc ? field("f-hgDir", "恒安", input("hgDir", hc.localExportDir)) + '<div><button class="b" data-a="saveDir">保存恒安目录</button></div>' : "") + "</section>";
+    h += "</div></section></div>";
+    h += '<div class="two-col">'
+      + '<section class="scard tone-warn">' + secHead({ icon: "trash", title: "清空页面上的当前数据", pill: "仅清缓存", sub: "不影响发送记录、已导出 Excel 和登录状态" })
+      + '<div class="sec-body"><div class="row">' + ["annto", "hengan", "konka"].map(function (x) {
+        return '<button class="b" data-a="clearView" data-v="' + x + '"' + (S.busy.query ? " disabled" : "") + ">清空" + PLAT[x] + "页面数据</button>";
+      }).join("") + "</div></div></section>";
+    h += '<section class="scard tone-slate">' + secHead({ icon: "folder", title: "Excel 存在哪里", pill: "本机路径" })
+      + '<div class="sec-body"><div class="dir-grid"><div class="dir-tile"><div>' + platTag("annto") + '</div><div class="brk">' + esc(r ? r.exportDirs.annto : "-") + '</div><div class="s">在 config.json 的 localExportDir 里改，改完重启操作台。</div></div>'
+      + '<div class="dir-tile"><div>' + platTag("konka") + '</div><div class="brk">' + esc(r ? r.exportDirs.konka : "-") + '</div><div class="s">随安得导出目录下的「康佳新飞」子目录存放。</div></div></div>'
+      + (hc ? field("f-hgDir", "恒安导出目录", input("hgDir", hc.localExportDir)) + '<div><button class="b" data-a="saveDir">保存恒安目录</button></div>' : "") + "</div></section></div>";
     return h;
   }
 
   // ==================== 查询 ====================
   function query(v) {
-    var plats = v === "init" ? ["annto", "hengan"] : [v];
+    var plats = v === "init" ? ["annto", "hengan", "konka"].filter(function (p) { return S.init.plats[p]; }) : [v];
+    if (!plats.length) { say("请先勾选至少一个平台。", true); return; }
     var r = Object.assign({}, rangeOf(v === "init" ? "todo" : v));
     var chk = validateQuery(v === "init" ? "todo" : v);
     if (chk.error) { say(chk.error, true); return; }
@@ -1113,7 +1302,7 @@
         return api("/api/hengan/query", { start: r.from, end: r.to, bases: keys, force: true, jobId: jobId }).then(function (d) { return [d, d.refreshedCount || 0]; });
       },
       konka: function () {
-        var jobId = makeJobId("konka"), keys = B.sources("konka");
+        var jobId = makeJobId("konka"), keys = v === "init" ? ["konka", "xinfei"] : B.sources("konka");
         attachSSE(jobId, "联网获取敏思达 · " + (keys.length === 1 ? "部分账号" : "全部账号") + "（" + r.from + " ~ " + r.to + "）", "konka");
         return api("/api/konka/query", { start: r.from, end: r.to, accounts: keys, jobId: jobId }).then(function (d) { return [d, (d.rows || []).length]; });
       }
@@ -1347,6 +1536,8 @@
       S.busy.cmd = 1; render();
       api("/api/command", { text: t }).then(function (d) { delete S.busy.cmd; S.cmdOut = String(d.reply || d.message || "没有内容").replace(/\*\*/g, "").replace(/^> ?/gm, ""); render(); });
     },
+    cmdPick: function (v) { S.form.cmd = v; render(); A.cmd(); },
+    jumpTo: function (v) { var el = $(v); if (el) el.scrollIntoView({ behavior: "smooth", block: "start" }); },
 
     ruleNew: function () { S.rule = { scope: "all" }; S.rulePv = null; render(); $("rl-any_kw").focus(); },
     ruleEdit: function (v) { S.rule = JSON.parse(JSON.stringify(byId(S.rules.custom, v))); S.rulePv = null; render(); $("rl-any_kw").focus(); },

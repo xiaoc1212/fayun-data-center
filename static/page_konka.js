@@ -1,5 +1,4 @@
-/* 敏思达页：待发计划（一个目的地一行，导出排车表）与发运记录（康佳、新飞同车合成一行）。
-   两页都只读：群名和消息格式等客户确认，确认之前只能预览和导出。 */
+/* 敏思达页：待发计划（一个目的地一行，导出排车表）与发运记录（康佳、新飞同车合成一行，支持群发预览、去重发群与导出）。 */
 window.KonkaPage = function (C, B) {
   "use strict";
   var S = C.S, esc = C.esc, num = C.num, ui = B.ui, VM = window.VM;
@@ -23,16 +22,23 @@ window.KonkaPage = function (C, B) {
     units(tab).forEach(function (u) { [].concat(u[key]).forEach(function (v) { if (v && out.indexOf(v) < 0) out.push(v); }); });
     return out;
   }
+  function groupOptions() {
+    var rs = (S.config && S.config.wecom && S.config.wecom.routes) || [];
+    var out = [], push = function (g) { if (g && out.indexOf(g) < 0) out.push(g); };
+    rs.filter(function (r) { var p = String(r.platform || "").trim(); return !p || p === "*" || p === "konka"; })
+      .forEach(function (r) { push(String(r.groupName || "").trim()); });
+    units("records").forEach(function (u) { if (u.group && u.group.name) push(u.group.name); });
+    return out.length ? out : ["敏思达测试"];
+  }
   // line 是筛选区的第几行：1 能不能发，2 发货地，3 目标群。待发计划还没有目标群，第 3 行从平台状态开始
   function filterGroups(tab) {
-    var plan = tab === "plan", sites = seen(tab, "site", ["滁州市"]), groups = plan ? [] : units(tab).map(function (u) { return u.group.name; }).filter(function (x, i, a) { return a.indexOf(x) === i; });
-    if (!groups.length) groups = ["群待定"];
+    var plan = tab === "plan", sites = seen(tab, "site", ["滁州市"]), groups = plan ? [] : groupOptions();
     var one = groups.length <= 1, list = [
-      { key: "code", line: 1, label: "能不能发", options: plan ? ["未发车"] : ["已发车", "等发车", "待确认发车", "同车未核实"], fixed: plan && !units(tab).some(function (u) { return u.stale; }), fixedTip: "计划还没排车，只可导出", values: function (u) { return [u.label]; } },
-      { key: "note", line: 1, label: "需要留意", alert: true, hideZero: true, options: [VM.TAGS.plateDiff, VM.TAGS.driverDiff, VM.TAGS.suspect], values: ui.tags },
+      { key: "code", line: 1, label: "能不能发", options: plan ? ["未发车"] : ["可发", "等发车", "待确认发车", "不补发", "结果不明", "已发送"], fixed: plan && !units(tab).some(function (u) { return u.stale; }), fixedTip: "计划还没排车，只可导出", values: function (u) { return [u.label]; } },
+      { key: "note", line: 1, label: "需要留意", alert: true, hideZero: true, options: [VM.TAGS.old, VM.TAGS.plateDiff, VM.TAGS.driverDiff, VM.TAGS.suspect, VM.TAGS.edited], values: ui.tags },
       { key: "site", line: 2, label: "发货地", options: sites, fixed: sites.length <= 1, fixedTip: "目前只有这一个发货地", values: function (u) { return [u.site]; } },
       { key: "account", line: 2, label: "所属账号", options: [BOTH, "康佳", "新飞"], values: function (u) { return [u.account]; } },
-      { key: "group", line: 3, label: "目标群", options: groups, fixed: one, fixedTip: "等客户确认群名，再到「分群与模拟」设置", values: function (u) { return [u.group.name]; } },
+      { key: "group", line: 3, label: "目标群", options: groups, fixed: one, fixedTip: "在「分群与模拟」中调整", values: function (u) { return [(u.group && u.group.name) || "敏思达测试"]; } },
       { key: "status", line: 3, label: "平台状态", hideZero: true, options: STATUS, values: function (u) { return u.statuses; } },
       plan ? { key: "kind", line: 3, label: "品类", hideZero: true, options: KINDS, values: function (u) { return u.categories; } }
         : { key: "basis", line: 3, label: "数量依据", hideZero: true, options: AMOUNTS, values: function (u) { return [u.amount]; } }
@@ -42,7 +48,7 @@ window.KonkaPage = function (C, B) {
 
   // ---------- 规则 ----------
   var RULE_COL = { "kk-plan": "status", "kk-date": "time", "kk-place": "to", "kk-plan-cancel": "qty",
-    "kk-merge": "plate", "kk-depart": "time", "kk-manual": "code", "kk-real": "basis", "kk-cancel": "qty" };
+    "kk-merge": "plate", "kk-depart": "time", "kk-manual": "code", "kk-real": "basis", "kk-cancel": "qty", "kk-dedupe": "no" };
   function cards(tab) { return ((S.policy && S.policy.rules) || []).filter(function (r) { return r.page === tab && r.card; }); }
   function rules(tab) {
     var list = cards(tab), us = units(tab), see = function (group, values, test, text) {
@@ -52,6 +58,8 @@ window.KonkaPage = function (C, B) {
     var extra = {
       "kk-merge": function () { return see("account", [BOTH], function (u) { return u.account === BOTH; }, " 车同车") + see("note", [VM.TAGS.suspect], function (u) { return u.suspect; }, " 车疑似同车"); },
       "kk-manual": function () { return see("code", ["待确认发车"], function (u) { return u.code === "confirm"; }, " 车待确认"); },
+      "kk-signed": function () { return see("code", ["不补发"], function (u) { return u.code === "signed"; }, " 车不补发"); },
+      "kk-dedupe": function () { return see("code", ["已发送"], function (u) { return u.code === "sent"; }, " 车已发送") + see("code", ["新旧单混装"], function (u) { return u.code === "mixed"; }, " 车待核对"); },
       "kk-place": function () { return see("account", [BOTH], function (u) { return u.account === BOTH; }, " 处两边都有货"); }
     };
     return { title: tab === "plan" ? "本页规则<small>还没排车的货</small>" : "本页规则<small>已经排了车的货</small>", names: list.map(function (r) { return r.title; }),
@@ -91,7 +99,9 @@ window.KonkaPage = function (C, B) {
         return {
           time: u.time ? ui.two(esc(C.mdhm(u.time)), u.manualDeparted ? "人工确认" : "") : ui.two("未发车", "建单 " + esc(C.md(u.createdAt))),
           plate: '<span class="pl key">' + esc(u.plate || "没有车牌") + "</span>", basis: amount(u.amount),
-          driver: ui.two(esc(u.driver || "没有司机"), esc(u.phone)), account: acc(u.account), to: ui.two(ui.el(u.destination || "-"), ui.el(u.address)),
+          driver: ui.two(esc(u.driver || "没有司机"), esc(u.phone)),
+          from: ui.two('<span class="el">' + esc(u.site || "未知") + '<span class="only-m"> ' + ui.mini(u.account, "acc") + "</span></span>", '<span class="el only-m" title="' + esc((u.group && u.group.name) || "") + '">' + esc((u.group && u.group.name) || "-") + "</span>"),
+          account: acc(u.account), to: ui.two(ui.el(u.destination || "-"), ui.el(u.address)),
           qty: ui.two(num(u.qty, 0), differs(u.openQty, u.qty) ? "开 " + num(u.openQty, 0) : ""),
           volume: ui.two(num(u.volume, 4), (differs(u.openVolume, u.volume) ? '<span class="only-m">开 ' + num(u.openVolume, 2) + "</span>" : "") + '<span class="only-s">' + amount(u.amount) + "</span>"),
           gross: num(u.gross, 3)
@@ -107,9 +117,9 @@ window.KonkaPage = function (C, B) {
   // ---------- 详情 ----------
   function act(u, b) {
     if (u.code === "confirm") return [esc(u.reason) + "。确认车已经开走再点，只记在这台电脑上，不会改敏思达。", b("konkaDeparted", "人工确认已发车", "danger")];
-    if (u.manualDeparted) return [esc(u.reason) + "。", b("konkaUndo", "撤销确认")];
-    if (u.code === "departed") return null;
-    return [esc(u.reason) + "。", ""];
+    if (u.manualDeparted && u.code === "ready") return [esc(u.reason) + "。可勾选后发群，如果点错了可以撤销。", b("konkaUndo", "撤销确认")];
+    if (u.code === "signed") return [esc(u.reason) + "。可以导出保存，不会发群。", ""];
+    return undefined;
   }
   function paneMore(u) {
     var plan = u.kind === "plan";
@@ -132,11 +142,12 @@ window.KonkaPage = function (C, B) {
     platform: "konka", title: "敏思达 · 康佳 / 新飞", url: "https://tms.konka.com/msd/login", sourceWord: "账号",
     searchHint: "车牌、司机、电话、单号、客户、地址",
     tabs: [{ key: "plan", name: "待发计划", unit: "处" }, { key: "records", name: "发运记录", unit: "车" }],
-    apart: "两页分开勾选、分开导出", noSend: "群名和消息格式等客户确认，确认后开放",
+    apart: "两页分开勾选、分开导出",
+    noSend: function (tab) { return tab === "plan" ? "待发计划还没排车，只可导出排车表" : ""; },
     tabNote: function (tab, us) {
       var count = function (code) { return us.filter(function (u) { return u.code === code; }).length; };
       if (tab === "plan") return us.length + " 处 · " + num(VM.sum(us, "volume"), 0) + " 方";
-      return us.length + " 车 · 已发车 " + count("departed") + (count("confirm") ? " · 待确认 " + count("confirm") : "");
+      return us.length + " 车 · 可发 " + count("ready") + (count("confirm") ? " · 待确认 " + count("confirm") : "");
     },
     exportName: function (tab) { return tab === "plan" ? "导出排车表" : "导出 Excel"; },
     sources: sources,

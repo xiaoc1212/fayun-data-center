@@ -130,4 +130,12 @@ def build(S):
              ["test_konka_board.Quantity.test_short_loading_uses_what_was_loaded", "test_konka_board.Quantity.test_basis_of_a_mixed_truck"]),
         rule("kk-cancel", "records", "取消的订单行不算", "已作废、已取消的行还留在平台报表里，合计时去掉。", "康佳、新飞",
              "不去掉会多算台数和方数。", ["test_konka_board.Quantity.test_cancelled_lines_are_not_counted"]),
+        rule("kk-signed", "records", "已签收暂不补发", "平台已是已签收且此前未发过群的车，暂不补发，可导出核对。", "康佳、新飞",
+             "避免把历史已签收的旧车补发到群里刷屏；发过后才签收的车仍标为「已发送」。",
+             ["test_konka_board.Sending.test_signed_truck_is_not_backfilled_and_cannot_send",
+              "test_konka_board.Sending.test_already_sent_signed_truck_stays_sent"]),
+        rule("kk-dedupe", "records", "按配载单去重", "发过群的配载单不会重发；若同车后来并入新单，会拦下标为「新旧单混装」等人工核对。", "康佳、新飞",
+             "同车混装的两张配载单一起记为已发送，防止重复发送。",
+             ["test_konka_board.Sending.test_send_preview_confirm_dedupe_and_excel_archive",
+              "test_konka_board.Sending.test_mixed_old_and_new_orders_require_manual_ack"]),
     ]

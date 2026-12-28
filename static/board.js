@@ -100,7 +100,7 @@ window.Board = function (C) {
       x.code = two(tag(u) + '<span class="only-s">' + count + "</span>", marks ? '<div class="marks">' + marks + "</div>" : (why ? '<span title="' + esc(u.reason || why) + '">' + esc(why) + "</span>" : ""));
       x.status = u.statuses.map(function (z) { return "<div>" + C.docBadge(VM.statusText(z)) + "</div>"; }).join("");
       x.whole = count;
-      x.from = two(el(u.site || "未知"), '<span class="el only-m" title="' + esc([u.account, group].filter(Boolean).join(" · ")) + '">' + mini(u.account, "acc") + esc(group) + "</span>");
+      if (x.from == null) x.from = two(el(u.site || "未知"), '<span class="el only-m" title="' + esc([u.account, group].filter(Boolean).join(" · ")) + '">' + mini(u.account, "acc") + esc(group) + "</span>");
       if (x.account == null) x.account = esc(u.account || u.site || "-");      // 恒安一个基地就是一个账号
       x.group = el(group || "-");
       x.no = u.orderNos.slice(0, u.orderNos.length > 2 ? 1 : 2).map(function (z) { return '<div class="nw">' + esc(z) + "</div>"; }).join("")
@@ -198,20 +198,21 @@ window.Board = function (C) {
       return (many ? t.name + " " : "") + "<b>" + b.pages[t.key] + "</b> " + t.unit;
     });
     var busy = S.busy.query || S.busy.exporting, targets = n ? b.usable : list.filter(function (u) { return u.canExport; });
-    var h = '<section class="band use" id="useBar"><div class="row"><h2>③ 使用</h2><span class="picked">' + (n ? "已选 " + parts.join(" + ") + (spec.noSend ? "" : " → <b>" + b.send.length + "</b> 条消息") : "还没有勾选")
-      + '</span>' + (spec.noSend ? "" : '<button class="sb" data-a="pickUnits" data-v="ready">选可发</button>') + '<button class="sb" data-a="pickUnits" data-v="all">全选当前</button>'
+    var noSend = typeof spec.noSend === "function" ? spec.noSend(s.tab) : spec.noSend;
+    var h = '<section class="band use" id="useBar"><div class="row"><h2>③ 使用</h2><span class="picked">' + (n ? "已选 " + parts.join(" + ") + (noSend ? "" : " → <b>" + b.send.length + "</b> 条消息") : "还没有勾选")
+      + '</span>' + (noSend ? "" : '<button class="sb" data-a="pickUnits" data-v="ready">选可发</button>') + '<button class="sb" data-a="pickUnits" data-v="all">全选当前</button>'
       + '<button class="sb" data-a="pickUnits" data-v="none"' + (Object.keys(S.sel).length ? "" : " disabled") + ">全部取消</button>"
       + (many && !spec.apart ? '<label class="ck s"><input type="checkbox" data-c="only"' + (s.only ? " checked" : "") + ">仅操作当前分页</label>" : "")
       + foldBtn(s) + (s.shut && WIDE.matches && list.length ? '<button class="sb" data-a="showPane">显示详情</button>' : "")
       + '<span class="grow"></span>' + totals(spec, s, list, n) + (S.lastExport[p] ? '<button class="lk" data-a="file" data-v="' + esc(S.lastExport[p]) + '">打开刚导出的</button>' : "")
       + '<button class="b2 big" data-a="exportUnits"' + (!targets.length || busy ? " disabled" : "") + ">" + (S.busy.exporting ? "导出中…"
         : esc(spec.exportName ? spec.exportName(s.tab) : "导出 Excel") + " · " + (n ? "已选 " + n : "当前 " + targets.length)) + "</button>"
-      + '<button class="b3 big" data-a="previewUnits"' + (spec.noSend ? ' title="' + esc(spec.noSend) + '"' : "") + (!b.send.length || busy || S.busy.preview ? " disabled" : "") + ">群发预览 · " + b.send.length + " 条</button></div>";
+      + '<button class="b3 big" data-a="previewUnits"' + (noSend ? ' title="' + esc(noSend) + '"' : "") + (!b.send.length || busy || S.busy.preview ? " disabled" : "") + ">群发预览 · " + b.send.length + " 条</button></div>";
     var notes = [];
     if (b.hidden.length) notes.push("另有 <b>" + b.hidden.length + "</b> " + unitWord + "已勾但被筛掉，不会导出或发群"
       + '<button class="sb" data-a="dropHidden">取消这 ' + b.hidden.length + " " + unitWord + "勾选</button>");
     if (b.elsewhere.length) notes.push("另一个分页勾了 <b>" + b.elsewhere.length + "</b> " + unitWord + "，这次不带上");
-    if (b.blocked.length && !spec.noSend) {
+    if (b.blocked.length && !noSend) {
       var wait = b.blocked.filter(function (u) { return u.canSend; }).length, never = b.blocked.length - wait;
       notes.push([wait ? "<b>" + wait + "</b> " + unitWord + "要先点开详情确认，才能进群发预览" : "", never ? "<b>" + never + "</b> " + unitWord + "现在不能发，只能导出" : ""].filter(Boolean).join("；"));
     }
@@ -221,7 +222,7 @@ window.Board = function (C) {
   // ---------- 右侧详情 ----------
   function actions(u, spec) {
     var b = function (a, label, cls) { return '<button class="b ' + (cls || "") + '" data-a="' + a + '" data-v="' + esc(u.id) + '">' + label + "</button>"; };
-    if (spec.act) return spec.act(u, b);
+    if (spec.act) { var custom = spec.act(u, b); if (custom !== undefined) return custom; }
     if (S.moved[u.id]) return ["已人工确认，会进入群发预览，发送前还会再核对一次。", b("unconfirm", "撤销确认")];
     if (u.code === "uncertain") return ["上次发送时企业微信没有回应。请先到群里看有没有收到。", b("unitGot", "群里有，记为已发") + b("unitNotGot", "群里没有，允许重发")];
     if (u.code === "held") return ["当前未齐套：" + esc((u.pendingList || []).join("、") || u.reason) + "。", b("confirmUnit", "我已核对，提前发这一车", "danger")];

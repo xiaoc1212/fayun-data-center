@@ -99,12 +99,16 @@ DEFAULT_LOCAL_EXPORT_DIR = runtime_env.EXPORT_DIR
 LEDGER = LedgerDB(CACHE_DIR)
 if HENGAN_CONSOLE is not None and hasattr(HENGAN_CONSOLE, "set_ledger"):
     HENGAN_CONSOLE.set_ledger(LEDGER)
+if KONKA_CONSOLE is not None and hasattr(KONKA_CONSOLE, "set_ledger"):
+    KONKA_CONSOLE.set_ledger(LEDGER)
 
 
 def _ledger_mirrors():
     mirrors = [("annto", HISTORY_PATH, "vehicles")]
     if HENGAN_CONSOLE is not None and getattr(HENGAN_CONSOLE, "HISTORY_PATH", None):
         mirrors.append(("hengan", HENGAN_CONSOLE.HISTORY_PATH, "rows"))
+    if KONKA_CONSOLE is not None and getattr(KONKA_CONSOLE, "HISTORY_PATH", None):
+        mirrors.append(("konka", KONKA_CONSOLE.HISTORY_PATH, "rows"))
     return mirrors
 
 
@@ -168,6 +172,7 @@ DEFAULT_CONFIG = {
             {"groupName": "无锡测试", "platform": "annto", "sites": ["无锡"], "chatId": "", "isDefault": False},
             {"groupName": "芜湖合肥测试", "platform": "annto", "sites": ["芜湖", "合肥", "滁州"], "chatId": "", "isDefault": True},
             {"groupName": "武汉测试", "platform": "annto", "sites": ["武汉", "重庆"], "chatId": "", "isDefault": False},
+            {"groupName": "敏思达测试", "platform": "konka", "sites": ["*"], "chatId": "", "isDefault": False},
         ],
         # 机器人收到过消息的群（chatid → 最近消息/群别名），供操作台选择绑定
         "knownGroups": {},
@@ -4802,6 +4807,34 @@ def hengan_send_personal(md, target):
     return personal_label(tid)
 
 
+def konka_send_one(md, unit=None):
+    """敏思达消息发送：按分群路由（默认「敏思达测试」）发送；复用同一个企微机器人和发送锁。"""
+    if routes_active():
+        site = clean((unit or {}).get("routeSite") or (unit or {}).get("account")) if isinstance(unit, dict) else ""
+        cid, gname, warn = route_resolve("konka", site)
+        if not cid:
+            raise WeComError(warn or ("分群「%s」尚未绑定推送群（请在目标群里 @机器人 发送「绑定 敏思达测试」）" % (
+                gname or "敏思达测试")))
+        target = cid
+    else:
+        target = wecom_target_chat()
+    if not target:
+        raise WeComError("还没有推送目标群（请先在操作台配置，或让机器人在目标群收到消息）")
+    if not SEND_LOCK.acquire(timeout=30):
+        raise WeComError("其他平台正在发送中，请稍后再试")
+    try:
+        if SERVICE.status().get("state") != "connected":
+            raise WeComError("企微机器人尚未连接")
+        _bot_send_one(lambda: SERVICE.call(lambda bot: bot.send_markdown(target, md), timeout=25))
+    finally:
+        SEND_LOCK.release()
+
+
+def konka_send_personal(md, target):
+    """敏思达消息发送到个人企业微信会话（机器人单聊）；返回目标显示名。"""
+    return hengan_send_personal(md, target)
+
+
 # ---------------- 登录凭据维护 ----------------
 
 def set_cookie_runtime(valid, message):
@@ -5017,8 +5050,8 @@ def unverified_text(items):
 
 
 def _dispatch_scheduled_empty_notices(start, end, dp, res, state, skip_chatids=None):
-    """按平台独立判定并分发空回执：安得看安得完整度，恒安看恒安自身状态，不再互相错报。"""
-    all_plats = route_platforms("annto")
+    """按平台独立判定并分发空回执：安得看安得完整度，恒安看恒安自身状态，不再互相错报；敏思达无定时推送，不代发空回执。"""
+    all_plats = [p for p in route_platforms("annto") if p != "konka"]
     has_hengan = "hengan" in all_plats
     # 有车没核实成齐套时，不能回「无新发货信息」
     _, unverified, _ = split_waiting((res or {}).get("deferred"))
@@ -6117,7 +6150,8 @@ def main():
 
     SERVICE.start()
     if KONKA_CONSOLE is not None:
-        KONKA_CONSOLE.start(log)
+        KONKA_CONSOLE.start(log, send_one=konka_send_one, send_personal=konka_send_personal,
+                            export_dir=lambda: os.path.join(local_export_dir(), "康佳新飞"))
     if HENGAN_CONSOLE is not None:
         try:
             HENGAN_CONSOLE.start(send_one=hengan_send_one, notify_markdown=(lambda md: notify_markdown(md, platform="hengan")), log=log,

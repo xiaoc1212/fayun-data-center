@@ -429,16 +429,28 @@ def _destination_brief_annto(S, st, r, didx=None):
     return " / ".join(labs[:3]) if labs else (_clean(r.get("收货地址"))[:18] or "-")
 
 
-def konka_page_units(S, st):
-    """敏思达的待发计划和发运记录。群名没定之前，只有分群里明确写了敏思达的才显示群名。"""
+def _konka_route_fn(S):
+    def route(name):
+        chat, group, warn = S.route_resolve("konka", name)
+        return group or konka_units.DEFAULT_GROUP, bool(chat), warn
+    return route
+
+
+def konka_page_units(S, st, corrupt=False):
+    """敏思达的待发计划和发运记录（带去重发送记录、结果不明与分群路由）。"""
     if st.get("empty"):
         return []
-    named = any(_clean(r.get("platform")) == "konka" for r in S.get_routes())
-
-    def route(name):
-        chat, group, warn = S.route_resolve("konka", name) if named else ("", "", "")
-        return group or konka_units.GROUP_PENDING, bool(chat), warn
-    return konka_units.plans(st) + konka_units.records(st, S.KONKA_CONSOLE.read_confirmed(), route)
+    hist_rows = {}
+    if not corrupt and S.KONKA_CONSOLE is not None:
+        try:
+            hist_rows = S.KONKA_CONSOLE.load_history().get("rows") or {}
+        except LedgerCorruptError:
+            corrupt = True
+    uncertain_kk = {u.get("unit_key") for u in S.LEDGER.list_uncertain_attempts("konka")} if not corrupt else set()
+    return konka_units.plans(st) + konka_units.records(
+        st, S.KONKA_CONSOLE.read_confirmed(), _konka_route_fn(S),
+        history=hist_rows, uncertain=uncertain_kk, corrupt=corrupt,
+    )
 
 
 # ---------------- 总览聚合 ----------------
@@ -632,7 +644,7 @@ def build_overview(S):
         "items": items,
         "units": {"annto": verdicts.annto_units(S, annto_st, items, corrupt),
                   "hengan": verdicts.hengan_units(S, hengan_st, items, corrupt),
-                  "konka": konka_page_units(S, konka_st)},
+                  "konka": konka_page_units(S, konka_st, corrupt=corrupt)},
         "now": S.state_now(),
         "platformMeta": {
             "annto": {
@@ -698,28 +710,40 @@ def build_send_preview(S, body, states=None):
         return 400, {"ok": False, "message": "请先勾选要发送的车辆"}
 
     if states is None:
-        states = {"annto": _load_annto_state(S, prefer_console=True), "hengan": _load_hengan_state(S)}
-    annto_st, hengan_st = states["annto"], states["hengan"]
+        states = {
+            "annto": _load_annto_state(S, prefer_console=True),
+            "hengan": _load_hengan_state(S),
+            "konka": _load_konka_state(S),
+        }
+    elif "konka" not in states:
+        states = dict(states, konka=_load_konka_state(S))
+    annto_st, hengan_st, konka_st = states["annto"], states["hengan"], states["konka"]
     if "revision" in body:
         platforms = {it.get("platform") for it in selected}
         if len(platforms) != 1 or not platforms.issubset(states):
             return 400, {"ok": False, "message": "请在同一个可发送平台中选择车辆"}
-        st = states[next(iter(platforms))]
-        if not body["revision"] or body["revision"] != (st.get("revision") or st.get("exportedAt")):
+        plat_one = next(iter(platforms))
+        st = states[plat_one]
+        rev = st.get("revision") or st.get("exportedAt") or st.get("queriedAt")
+        if not body["revision"] or body["revision"] != rev:
             return 409, {"ok": False, "message": "查询结果已更新，请刷新后重新选择"}
-        if "annto" in platforms:
+        if plat_one == "annto":
             keys = {_clean(it.get("key")) for it in selected}
             missing = missing_accounts(S, st, [r for r in st.get("summaryRows") or [] if r.get("_key") in keys])
             if missing:
                 return 409, {"ok": False, "message": "安得数据不完整（%s没有查成功），请重新获取数据" % "、".join(missing)}
+        elif plat_one == "konka" and st.get("complete") is False:
+            bad = [r.get("name") or r.get("key") for r in (st.get("scopeResults") or st.get("results") or []) if not r.get("ok")]
+            return 409, {"ok": False, "message": "敏思达数据不完整（%s没有查成功），请重新获取数据" % ("、".join(bad) or "部分账号")}
     annto_by_key = {r.get("_key") or S.summary_row_key(r): r for r in (annto_st.get("summaryRows") or [])}
     hengan_by_key = {r.get("_key"): r for r in (hengan_st.get("summaryRows") or [])}
+    konka_records = [u for u in konka_page_units(S, konka_st, corrupt=False) if u.get("page") == "records"]
+    konka_by_key = {k: u for u in konka_records for k in u["keys"]}
     uncertain_annto = {u.get("unit_key") for u in S.LEDGER.list_uncertain_attempts("annto")}
     uncertain_hengan = {u.get("unit_key") for u in S.LEDGER.list_uncertain_attempts("hengan")}
 
     groups = {}
     group_order = []
-    skipped_konka = 0
     resend_count = held_count = uncertain_count = total_msgs = 0
 
     def add_card(gname, chat_id, warn, card):
@@ -732,16 +756,17 @@ def build_send_preview(S, body, states=None):
         groups[gid]["cards"].append(card)
         total_msgs += 1
 
-    # 按平台分组计算实际要发出的消息单元（安得芜湖清水同司机勾选会按真实规则合并）
+    # 按平台分组计算实际要发出的消息单元（安得芜湖清水同司机、敏思达康佳+新飞同车均按真实规则合并）
     annto_rows = []
     hengan_rows = []
+    konka_keys = []
     for item in selected:
         plat = _clean(item.get("platform"))
         key = _clean(item.get("key"))
-        if plat == "konka":
-            skipped_konka += 1
-            continue
-        if plat == "annto" and key in annto_by_key:
+        if plat == "konka" and key in konka_by_key:
+            if key not in konka_keys:
+                konka_keys.append(key)
+        elif plat == "annto" and key in annto_by_key:
             annto_rows.append(annto_by_key[key])
         elif plat == "hengan" and key in hengan_by_key:
             if hengan_by_key[key].get("_stale"):
@@ -828,9 +853,45 @@ def build_send_preview(S, body, states=None):
                 "heldReason": _clean(r.get("_heldReason")),
             })
 
+    if konka_keys:
+        want_k = set(konka_keys)
+        chosen_k = [u for u in konka_records if want_k & set(u["keys"])]
+        if {k for u in chosen_k for k in u["keys"]} != want_k:
+            return 409, {"ok": False, "message": "同车的康佳和新飞配载单不能拆开发送，请刷新后重选"}
+        for u in chosen_k:
+            if u.get("stale"):
+                return 409, {"ok": False, "message": "包含获取失败的旧数据，请先重新获取"}
+            if not u.get("canSend") and u.get("code") != "uncertain":
+                return 409, {"ok": False, "message": "这辆车当前不可发送（%s）" % (u.get("reason") or u.get("label"))}
+            pk = u["keys"][0]
+            cid, gname, rwarn = S.route_resolve("konka", u.get("routeSite") or u.get("account") or "")
+            is_resend = u["code"] in ("sent", "mixed")
+            is_uncertain = u["code"] == "uncertain"
+            if is_resend:
+                resend_count += 1
+            if is_uncertain:
+                uncertain_count += 1
+            edited = custom_map.get("konka::" + pk) or custom_map.get(pk)
+            text = edited.strip() if isinstance(edited, str) and edited.strip() else (u.get("message") or "")
+            add_card(gname or konka_units.DEFAULT_GROUP, cid, rwarn, {
+                "id": "konka::" + pk,
+                "platform": "konka",
+                "platformLabel": "敏思达",
+                "keys": list(u["keys"]),
+                "primaryKey": pk,
+                "plate": _clean(u.get("plate")) or "没有车牌",
+                "driver": _clean(u.get("driver")),
+                "site": _clean(u.get("site")),
+                "isResend": is_resend,
+                "isHeld": False,
+                "isUncertain": is_uncertain,
+                "edited": bool(isinstance(edited, str) and edited.strip()),
+                "text": text,
+                "heldReason": "",
+            })
+
     if total_msgs == 0:
-        msg = "敏思达当前只能预览，不支持发送" if skipped_konka else "没有匹配到可核对的车辆，请刷新后重选"
-        return 400, {"ok": False, "message": msg}
+        return 400, {"ok": False, "message": "没有匹配到可核对的车辆，请刷新后重选"}
 
     return 200, {
         "ok": True,
@@ -841,7 +902,6 @@ def build_send_preview(S, body, states=None):
             "resendCount": resend_count,
             "heldCount": held_count,
             "uncertainCount": uncertain_count,
-            "skippedKonka": skipped_konka,
         },
         "groups": [groups[gid] for gid in group_order],
     }
@@ -893,8 +953,10 @@ def execute_send_confirm(S, body):
 
     annto_keys = []
     hengan_keys = []
+    konka_keys = []
     annto_custom = {}
     hengan_custom = {}
+    konka_custom = {}
     for it in items:
         plat = _clean(it.get("platform"))
         ks = it.get("keys") or ([it.get("key")] if it.get("key") else [])
@@ -906,6 +968,8 @@ def execute_send_confirm(S, body):
                 annto_keys.append(k)
             elif plat == "hengan" and k not in hengan_keys:
                 hengan_keys.append(k)
+            elif plat == "konka" and k not in konka_keys:
+                konka_keys.append(k)
         pk = _clean(it.get("primaryKey") or it.get("key"))
         txt = it.get("text")
         if isinstance(txt, str) and txt.strip() and pk:
@@ -913,6 +977,8 @@ def execute_send_confirm(S, body):
                 annto_custom[pk] = txt.strip()
             elif plat == "hengan":
                 hengan_custom[pk] = txt.strip()
+            elif plat == "konka":
+                konka_custom[pk] = txt.strip()
     for k, v in custom_raw.items():
         if not isinstance(v, str) or not v.strip():
             continue
@@ -920,18 +986,24 @@ def execute_send_confirm(S, body):
             annto_custom[k[len("annto::"):]] = v.strip()
         elif k.startswith("hengan::"):
             hengan_custom[k[len("hengan::"):]] = v.strip()
+        elif k.startswith("konka::"):
+            konka_custom[k[len("konka::"):]] = v.strip()
 
-    if not annto_keys and not hengan_keys:
-        return 400, {"ok": False, "message": "没有可发送的安得或恒安车辆"}
+    if not annto_keys and not hengan_keys and not konka_keys:
+        return 400, {"ok": False, "message": "没有可发送的车辆"}
     states = {}
     if "revision" in body:
-        states = {"annto": _load_annto_state(S, prefer_console=True), "hengan": _load_hengan_state(S)}
+        states = {
+            "annto": _load_annto_state(S, prefer_console=True),
+            "hengan": _load_hengan_state(S),
+            "konka": _load_konka_state(S),
+        }
         rejected = _check_confirmation(S, body, states)
         if rejected:
             return rejected
 
     job_id = _clean(body.get("jobId")) or None
-    total_units = len(annto_keys) + len(hengan_keys)
+    total_units = len(annto_keys) + len(hengan_keys) + len(konka_keys)
     if job_id:
         PROGRESS.start("send", "正在%s %d 辆车…" % ("发送到个人" if personal else "发送到企业微信群", total_units),
                        job_id=job_id, cancellable=False)
@@ -977,6 +1049,25 @@ def execute_send_confirm(S, body):
                 PROGRESS.emit(job_id, "恒安 · %s" % (r.get("message") or ("发送成功" if r.get("ok") else "发送失败")), pct=95)
             if not r.get("ok"):
                 all_ok = False
+        if konka_keys and S.KONKA_CONSOLE is not None:
+            if job_id:
+                PROGRESS.emit(job_id, "敏思达 · 正在发送车辆…", pct=75 if (annto_keys or hengan_keys) else 30)
+            KC = S.KONKA_CONSOLE
+            kst = states.get("konka") or _load_konka_state(S)
+            rfn = _konka_route_fn(S)
+            if personal:
+                ks = set(konka_keys)
+                units_k = [u for u in konka_page_units(S, kst, corrupt=False) if u.get("page") == "records" and (ks & set(u["keys"])) and u.get("canSend")]
+                r = KC.deliver_personal(units_k, personal_target, trigger="console", custom_messages=konka_custom)
+            else:
+                r = KC.deliver(kst, keys=konka_keys, trigger="console", custom_messages=konka_custom, route_fn=rfn)
+                KC.push_save_after_send(kst, r, route_fn=rfn)
+            r.pop("sentUnits", None)
+            results.append({"platform": "konka", "result": r})
+            if job_id:
+                PROGRESS.emit(job_id, "敏思达 · %s" % (r.get("message") or ("发送成功" if r.get("ok") else "发送失败")), pct=95)
+            if not r.get("ok"):
+                all_ok = False
     except Exception as exc:
         if job_id:
             PROGRESS.finish(job_id, ok=False, message="发送异常：%s" % exc)
@@ -990,16 +1081,21 @@ def execute_send_confirm(S, body):
 # ---------------- 切换初始化（一键标历史车为已发、不发群） ----------------
 
 def run_baseline_init(S, body):
-    """正式接管同事电脑前，把当前已查到的安得/恒安车辆一键标为已发且已保存，绝不向企微发送任何消息。"""
+    """正式接管同事电脑前，把当前已查到的安得/恒安/敏思达车辆一键标为已发且已保存，绝不向企微发送任何消息。"""
     S.LEDGER.ensure_writable(S._ledger_mirrors())
     platforms = body.get("platforms") or ["annto", "hengan"]
     if "hengan" in platforms:
         cached = _load_hengan_state(S)
         if cached.get("errors") or not cached.get("coverageComplete", not cached.get("baseKeys")):
             return 409, {"ok": False, "message": "请完整查询全部恒安基地后再初始化"}
+    if "konka" in platforms and S.KONKA_CONSOLE is not None:
+        kc_st = _load_konka_state(S)
+        if not kc_st.get("empty") and kc_st.get("complete") is False:
+            return 409, {"ok": False, "message": "请完整查询康佳和新飞两个账号后再初始化"}
     when = S.state_now()
     marked_annto = 0
     marked_hengan = 0
+    marked_konka = 0
 
     if "annto" in platforms:
         st = _load_annto_state(S, prefer_console=True)
@@ -1051,11 +1147,28 @@ def run_baseline_init(S, body):
             H.annotate(hst)
             H.persist_state(hst)
 
+    if "konka" in platforms and S.KONKA_CONSOLE is not None:
+        KC = S.KONKA_CONSOLE
+        kst = _load_konka_state(S)
+        if not kst.get("empty"):
+            units_k = [u for u in konka_page_units(S, kst, corrupt=False) if u.get("page") == "records" and u.get("code") == "ready"]
+            if units_k:
+                with KC.HISTORY_LOCK:
+                    hist = KC.load_history()
+                    for u in units_k:
+                        KC.mark_unit_sent(hist, u["keys"], when, {"initBaseline": True, "plate": u.get("plate") or ""})
+                        marked_konka += 1
+                    KC._save_history(hist)
+
+    parts = ["安得 %d 车" % marked_annto, "恒安 %d 趟" % marked_hengan]
+    if "konka" in platforms:
+        parts.append("敏思达 %d 车" % marked_konka)
     return 200, {
         "ok": True,
         "markedAnnto": marked_annto,
         "markedHengan": marked_hengan,
-        "message": "首次接管完成：已标记安得 %d 车、恒安 %d 趟为「已发送」（没有向企微群发任何消息）" % (marked_annto, marked_hengan),
+        "markedKonka": marked_konka,
+        "message": "首次接管完成：已标记%s为「已发送」（没有向企微群发任何消息）" % "、".join(parts),
     }
 
 
@@ -1508,6 +1621,15 @@ def handle_post(S, sub, body):
                             H._save_history(h)
                         H.annotate(hst)
                         H.persist_state(hst)
+                elif plat == "konka" and S.KONKA_CONSOLE is not None:
+                    KC = S.KONKA_CONSOLE
+                    kst = _load_konka_state(S)
+                    unit = next((u for u in konka_page_units(S, kst, corrupt=False) if u.get("page") == "records" and ukey in u["keys"]), None)
+                    keys_to_mark = unit["keys"] if unit else [ukey]
+                    with KC.HISTORY_LOCK:
+                        h = KC.load_history()
+                        KC.mark_unit_sent(h, keys_to_mark, when, {"resolvedUncertain": True})
+                        KC._save_history(h)
                 S.LEDGER.resolve_uncertain(attempt_id=aid, unit_key=ukey, resolution="confirmed_sent")
                 return 200, {"ok": True, "message": "已确认为企微群已收到并记为「已发送」"}
             S.LEDGER.resolve_uncertain(attempt_id=aid, unit_key=ukey, resolution="confirmed_retry")

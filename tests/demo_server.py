@@ -275,6 +275,8 @@ def build(clock="14:30", empty=False):
     H.HA = Hengan(hengan_data())
     H.load_config()
     H._CALLBACKS.update(send_one=S.hengan_send_one, log=lambda m: None)
+    KC._CALLBACKS.update(send_one=S.konka_send_one, send_personal=S.konka_send_personal,
+                         export_dir=lambda: os.path.join(sandbox.DATA_DIR, "导出", "康佳新飞"))
 
     konka_lists = konka_data()
 
@@ -303,6 +305,14 @@ def build(clock="14:30", empty=False):
         S.annotate_rows(state)
         H.run_query(str(TODAY - real_dt.timedelta(days=1)), last, base_keys=None)
         KC.run_query(str(TODAY - real_dt.timedelta(days=6)), last, ["konka", "xinfei"])
+        # 标 1 辆单品车为「已发送」，方便在演示和自动页面检查里覆盖已发送/不补发/可发/等发车/待确认发车
+        with KC.HISTORY_LOCK:
+            k_state = KC.read_state()
+            sent_one = next((r for r in (k_state.get("rows") or []) if r.get("车牌号") == "豫G50579"), None)
+            if sent_one:
+                kh = KC.load_history()
+                KC.mark_unit_sent(kh, [sent_one["_key"]], old, {"plate": sent_one["车牌号"]})
+                KC._save_history(kh)
     return S
 
 

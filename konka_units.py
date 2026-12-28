@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
-"""敏思达（康佳 / 新飞）：把两个账号取回的单整理成页面和 Excel 用的「一车一行」「一个目的地一行」。
+"""敏思达（康佳 / 新飞）：把两个账号取回的单整理成页面、群发和 Excel 用的「一车一行」「一个目的地一行」。
 
-- 发运记录：康佳单和同车的新飞单合成一车，借康佳主单的装车完成时间确认发车；
+- 发运记录：康佳单和同车的新飞单合成一车，借康佳主单的装车完成时间确认发车；已签收且此前未发过的暂不补发；
 - 待发计划：两个账号还没排车的运单，按省市区放在一起。
 
-只读取 konka_console 存下的查询结果，不联网，也没有发送功能。合并范围取自 2026-08 至 12 月的真实数据
+只读取 konka_console 存下的查询结果与发送记录，不联网。合并范围取自 2026-08 至 12 月的真实数据
 （新飞 107 车，见 docs/康佳接口记录.md 第 9 节）。
 """
 import datetime
@@ -14,9 +14,22 @@ NEAR_MINUTES = 120          # 车牌对不上时，建单要挨得这么近才�
 DEPART_GRACE_MINUTES = 60   # 新飞在康佳发车之后才建单或装车，就不是这一趟；留一点补录时间
 MIXED = "康佳+新飞"
 AMOUNTS = ("全部实装", "部分实装", "暂用开单")
-GROUP_PENDING = "群待定"
-LABELS = {"stale": "数据过期", "departed": "已发车", "departure": "等发车", "confirm": "待确认发车",
-          "unmatched": "同车未核实", "pending": "未发车"}
+DEFAULT_GROUP = "敏思达测试"
+GROUP_PENDING = DEFAULT_GROUP
+LABELS = {
+    "corrupt": "记录异常",
+    "stale": "数据过期",
+    "uncertain": "结果不明",
+    "sent": "已发送",
+    "mixed": "新旧单混装",
+    "signed": "不补发",
+    "ready": "可发",
+    "departed": "已发车",
+    "departure": "等发车",
+    "confirm": "待确认发车",
+    "unmatched": "同车未核实",
+    "pending": "未发车",
+}
 
 
 def _time(text):
@@ -163,10 +176,12 @@ def _merge_check(car):
     return _check("kk-merge", "warn" if odd else "ok", "同车合并", "；".join(parts))
 
 
-def _record(car, konka_ok, confirmed, route):
+def _record(car, konka_ok, confirmed, route, history=None, uncertain=None, corrupt=False):
+    history, uncertain = history or {}, uncertain or set()
     main, xs = car["main"], [x for x, _ in car["mixed"]]
     rows = ([main] if main else []) + xs
     head = main or xs[0]
+    keys = [r["_key"] for r in rows]
     accounts = _uniq(r["账号"] for r in rows)
     manual = "" if main else str(confirmed.get(head["_key"]) or "")
     departed = head.get("_departed") or manual
@@ -174,33 +189,55 @@ def _record(car, konka_ok, confirmed, route):
     open_qty, open_volume = _sum(rows, "计划台数"), _sum(rows, "计划体积")
     names, addresses = _places(rows)
     statuses = _uniq(r["系统状态"] for r in rows)
-    if stale:
+    sent_keys = [k for k in keys if (history.get(k) or {}).get("sentAt")]
+    sent_at = max(((history.get(k) or {}).get("sentAt") or "" for k in sent_keys), default="")
+    is_uncertain = any(k in uncertain for k in keys)
+    is_signed = "已签收" in statuses
+    has_sent = bool(sent_keys and len(sent_keys) < len(keys))
+    can_send, default_checked, ack = False, False, ""
+    if corrupt:
+        code, reason = "corrupt", "发送记录读不出来，先停止发送"
+    elif stale:
         code, reason = "stale", "这个账号上次没有获取成功，请重新获取"
+    elif is_uncertain:
+        code, reason = "uncertain", "上次发送超时结果不明，请对照企微群核对"
+    elif sent_keys and len(sent_keys) == len(keys):
+        code, reason = "sent", _md(sent_at)
+        can_send, ack = True, "resend"
+    elif has_sent:
+        code, reason = "mixed", "同车部分配载单已发过，先核对再发"
+        can_send, ack = bool(departed), "resend"
+    elif departed and is_signed:
+        code, reason = "signed", "平台已签收，暂不补发"
     elif departed:
-        code, reason = "departed", "%s 人工确认发车" % _md(manual) if manual and not head.get("_departed") else "群名和消息格式还没定，先看预览"
+        code = "ready"
+        reason = "%s 人工确认发车" % _md(manual) if manual and not head.get("_departed") else ""
+        can_send, default_checked = True, True
     elif main:
         code, reason = "departure", "康佳单还没有装车完成时间（%s）" % (head["系统状态"] or "没有状态")
     elif not konka_ok:
         code, reason = "unmatched", "康佳账号没有获取成功，暂时没法核对有没有同车的康佳单"
     else:
         code, reason = "confirm", "可能和康佳单同车，先核对" if car["suspects"] else "没有康佳同车，平台看不到发车时间，要人工确认"
-    name, bound, warn = route("康佳" if main else head["账号"])
+    route_site = "康佳" if main else head["账号"]
+    name, bound, warn = route(route_site)
     amount = _amount(rows)
     u = {
         "id": "konka::car|" + head["_key"], "platform": "konka", "kind": "mixed" if main and xs else "trip", "page": "records",
-        "keys": [r["_key"] for r in rows], "code": code, "label": LABELS[code], "reason": reason, "ack": "",
-        "canSend": False, "canExport": not stale, "defaultChecked": False, "stale": stale,
-        "account": "+".join(accounts), "site": head.get("发货城市") or head.get("发货仓库") or "未知", "warehouses": _uniq(w for r in rows for w in r.get("_warehouses") or []),
+        "keys": keys, "code": code, "label": LABELS[code], "reason": reason, "ack": ack,
+        "canSend": can_send, "canExport": not stale, "defaultChecked": default_checked, "stale": stale,
+        "account": "+".join(accounts), "site": head.get("发货城市") or head.get("发货仓库") or "未知", "routeSite": route_site,
+        "warehouses": _uniq(w for r in rows for w in r.get("_warehouses") or []),
         "plate": head["车牌号"], "transitPlate": "", "beforePlate": head.get("换车前车牌") or "", "driver": head["司机名字"], "phone": head["电话"],
         "time": departed, "createdAt": head.get("_created") or head.get("建单时间") or "", "loadedAt": max((t for r in rows for t in r.get("_loads") or []), default=""),
-        "manualDeparted": bool(manual and not head.get("_departed")),
+        "manualDeparted": bool(manual and not head.get("_departed")), "hasSent": has_sent,
         "destination": "、".join(names), "address": "；".join(addresses), "addresses": addresses, "customers": _uniq(n["客户"] for r in rows for n in r.get("_lines") or []),
         "qty": _sum(rows, "台数"), "volume": _sum(rows, "体积"), "gross": _sum(rows, "重量", 3), "openQty": open_qty, "openVolume": open_volume,
         "amount": amount, "statuses": statuses, "orderNos": [r["单号"] for r in rows], "lines": _lines(rows, departed),
         "parts": [{"account": r["账号"], "qty": r["台数"], "volume": r["体积"]} for r in rows],
         "categories": _uniq(c for r in rows for c in r.get("品类") or []),
         "plateDiff": any(c and not c["samePlate"] for _, c in car["mixed"]), "driverDiff": any(c and not c["sameDriver"] for _, c in car["mixed"]),
-        "suspect": bool(not main and car["suspects"]), "pendingList": [], "sentAt": "", "message": "",
+        "suspect": bool(not main and car["suspects"]), "pendingList": [], "sentAt": sent_at, "message": "",
         "group": {"name": name, "bound": bound, "warn": warn},
     }
     u["totalCount"] = len(u["lines"]) or len(rows)
@@ -214,6 +251,16 @@ def _record(car, konka_ok, confirmed, route):
                              else "%s，取自装车完成时间" % _md(departed)))
     else:
         checks.append(_check("kk-depart" if main else "kk-manual", "no", "已发车", reason))
+    if code == "signed":
+        checks.append(_check("kk-signed", "no", "不补发", "平台状态已是已签收且此前未发过群，按约定暂不补发"))
+    if code == "uncertain":
+        checks.append(_check("kk-dedupe", "no", "发送记录", "上次发送超时结果不明，先对照企微群核对"))
+    elif code == "sent":
+        checks.append(_check("kk-dedupe", "warn", "发送记录", "%s 已发送" % _md(sent_at) if sent_at else "已经发过"))
+    elif code == "mixed":
+        checks.append(_check("kk-dedupe", "no", "发送记录", "同车有 %d 张配载单已发过、%d 张没发过，先核对再发" % (len(sent_keys), len(keys) - len(sent_keys))))
+    else:
+        checks.append(_check("kk-dedupe", "ok", "发送记录", "这车还没发过"))
     short = open_qty - u["qty"]
     detail = {AMOUNTS[0]: "每个订单行都有装车记录", AMOUNTS[1]: "部分订单行没有装车记录", AMOUNTS[2]: "还没有装车记录，暂用开单量"}[amount]
     if short > 0:
@@ -226,21 +273,22 @@ def _record(car, konka_ok, confirmed, route):
         checks.append(_check("", "warn", "换过车", "原车牌 %s，现在是 %s" % (u["beforePlate"], u["plate"])))
     if any(not r.get("_lines") for r in rows):
         checks.append(_check("", "warn", "收货信息", "没有找到对应的运单，缺客户和地址"))
-    checks.append(_check("", "warn", "目标群", "群名和消息格式等客户确认，现在只能预览和导出"))
+    checks.append(_check("", "ok" if bound else "warn", "目标群",
+                         ("发到 %s" % name) if bound else ("%s还没绑定，正式发送前要在「分群与模拟」里绑定" % name)))
     u["checks"] = checks
     return u
 
 
-def records(state, confirmed=None, route=None):
+def records(state, confirmed=None, route=None, history=None, uncertain=None, corrupt=False):
     """日期范围内的车。先用前后几天的单合好车，再按发车日期筛，免得把同一车切开。"""
-    confirmed, route = confirmed or {}, route or (lambda name: (GROUP_PENDING, False, ""))
+    confirmed, route = confirmed or {}, route or (lambda name: (DEFAULT_GROUP, False, ""))
     ok = {r["key"] for r in state.get("scopeResults") or state.get("results") or [] if r.get("ok")}
     out = []
     for car in group((state.get("rows") or []) + (state.get("nearRows") or [])):
         head = car["main"] or car["mixed"][0][0]
         # 人工确认的车仍按装车或建单那天归属，免得补确认以后从当前范围里消失
         if (state.get("start") or "") <= head["_day"] <= (state.get("end") or "9999"):
-            out.append(_record(car, "konka" in ok, confirmed, route))
+            out.append(_record(car, "konka" in ok, confirmed, route, history=history, uncertain=uncertain, corrupt=corrupt))
     out.sort(key=lambda u: (u["time"] or u["loadedAt"] or u["createdAt"], u["id"]), reverse=True)
     return out
 

@@ -6,7 +6,7 @@
 import copy
 
 NOW = "2030-01-10 10:00:00"
-GROUPS = {"恒安测试": "chat-hengan", "无锡测试": "chat-wuxi", "芜湖合肥测试": "chat-wuhu", "武汉测试": "chat-wuhan"}
+GROUPS = {"恒安测试": "chat-hengan", "无锡测试": "chat-wuxi", "芜湖合肥测试": "chat-wuhu", "武汉测试": "chat-wuhan", "敏思达测试": "chat-konka"}
 
 WUHU_QS, WUHU, HEFEI, WUXI, WUHAN, FOSHAN = (
     "芜湖清水基干中心", "芜湖基干中心", "合肥基干中心", "无锡基干中心", "武汉基干中心", "佛山基干中心")

@@ -212,13 +212,33 @@ const tests = {
       plateDiff: true, driverDiff: true, suspect: true });
     assert.deepStrictEqual(VM.tagsOf(u, true).sort(), Object.values(VM.TAGS).sort());
     assert.deepStrictEqual(VM.tagsOf(unit("b", "normal", "可发", "合肥", { plate: "鲁B1", transitPlate: "鲁B1" }), false), []);
-    for (const code of ["held", "unverified", "mixed", "uncertain", "pending", "repost", "stale", "corrupt", "before14", "departure", "wait22", "expired", "departed", "confirm", "unmatched"]) {
+    for (const code of ["held", "unverified", "mixed", "uncertain", "pending", "repost", "stale", "corrupt", "before14", "departure", "wait22", "expired", "departed", "confirm", "unmatched", "signed"]) {
       const text = VM.brief({ code, pendingList: ["X"], reason: "一段很长很长的完整原因" });
       assert.ok(text && text.length <= 7, code + "：" + text);
     }
+    assert.strictEqual(VM.brief({ code: "signed" }), "已签收不补发");
     assert.strictEqual(VM.brief({ code: "held", pendingList: ["A", "B"] }), "还差 2 张");
     assert.strictEqual(VM.brief({ code: "ready", reason: "发车 1 / 1 单" }), "");
     assert.strictEqual(VM.statusText("30"), "未发车");
+  },
+  "敏思达分群按业务（康佳/新飞）归属与模拟，不混入发货城市或待发计划"() {
+    const sample = [
+      { id: "k1", platform: "konka", page: "records", site: "滁州市", routeSite: "康佳", code: "ready", label: "可发", message: "康佳混装1" },
+      { id: "k2", platform: "konka", page: "records", site: "滁州市", routeSite: "新飞", code: "signed", label: "不补发", message: "已签收1" },
+      { id: "p1", platform: "konka", page: "plan", site: "滁州市", code: "pending", label: "未发车", message: "" },
+    ];
+    const pool = VM.sitePool("konka", sample, [], []);
+    assert.deepStrictEqual(pool.map(s => s.key), ["康佳", "新飞"]);
+    const routes = [
+      { groupName: "敏思达测试", platform: "konka", sites: ["康佳"], chatId: "c-kk", isDefault: false },
+      { groupName: "新飞独立群", platform: "konka", sites: ["新飞"], chatId: "", isDefault: false },
+    ];
+    const sim = VM.simulateRoutes(routes, sample.filter(u => u.page === "records"), {});
+    assert.strictEqual(sim.groups[0].readyCount, 1);
+    assert.strictEqual(sim.groups[0].items[0].unit.id, "k1");
+    assert.strictEqual(sim.groups[1].heldCount, 1);
+    assert.strictEqual(sim.groups[1].items[0].unit.id, "k2");
+    assert.strictEqual(sim.unmatched.length, 0);
   },
 };
 let failed = 0;

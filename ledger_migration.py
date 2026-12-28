@@ -32,6 +32,7 @@ MIGRATION_FILES = [
     (".cache/sent_history.json", "sent_history.json"),
     (".cache/driver_plate_fix.json", "driver_plate_fix.json"),
     (".cache/hengan/history.json", "hengan/history.json"),
+    (".cache/konka/sent_history.json", "konka/sent_history.json"),
     ("warehouse_rules.json", "warehouse_rules.json"),
 ]
 
@@ -141,9 +142,10 @@ def export_migration_bundle(data_dir=None, out_path=None):
 
 
 def _extract_incoming_from_dir(src_dir):
-    """从目录（支持同事的 .cache 目录、项目根目录或解压后的迁移包目录）提取安得/恒安/司机固定车号与自定义规则。"""
+    """从目录（支持同事的 .cache 目录、项目根目录或解压后的迁移包目录）提取安得/恒安/敏思达/司机固定车号与自定义规则。"""
     annto_v = {}
     hengan_r = {}
+    konka_r = {}
     driver_fix = {}
     custom_rules = []
 
@@ -166,6 +168,8 @@ def _extract_incoming_from_dir(src_dir):
                     annto_v[row["k"]] = val
                 elif row["namespace"] == "hengan":
                     hengan_r[row["k"]] = val
+                elif row["namespace"] == "konka":
+                    konka_r[row["k"]] = val
             try:
                 for row in conn.execute("SELECT name, city, scope, all_kw, any_kw, recv_kw, enabled, note FROM custom_warehouse_rules"):
                     custom_rules.append(dict(row))
@@ -186,13 +190,19 @@ def _extract_incoming_from_dir(src_dir):
         if isinstance(d.get("rows"), dict):
             hengan_r, _, _ = _merge_dict_records(hengan_r, d.get("rows") or {})
 
+    kk_json = find_first(os.path.join("konka", "sent_history.json"), os.path.join(".cache", "konka", "sent_history.json"))
+    if kk_json:
+        d = _read_json_file(kk_json) or {}
+        if isinstance(d.get("rows"), dict):
+            konka_r, _, _ = _merge_dict_records(konka_r, d.get("rows") or {})
+
     df_json = find_first("driver_plate_fix.json", os.path.join(".cache", "driver_plate_fix.json"))
     if df_json:
         d = _read_json_file(df_json) or {}
         if isinstance(d.get("units"), dict):
             driver_fix = dict(d.get("units") or {})
 
-    return annto_v, hengan_r, driver_fix, custom_rules
+    return annto_v, hengan_r, konka_r, driver_fix, custom_rules
 
 
 def import_history_source(source_path, data_dir=None, ledger=None, dry_run=False):
@@ -215,29 +225,34 @@ def import_history_source(source_path, data_dir=None, ledger=None, dry_run=False
                     if not target.startswith(os.path.abspath(tmp) + os.sep) and target != os.path.abspath(tmp):
                         raise ValueError("迁移包包含非法路径：%s" % member)
                 zf.extractall(tmp)
-            annto_in, hengan_in, df_in, cr_in = _extract_incoming_from_dir(tmp)
+            annto_in, hengan_in, konka_in, df_in, cr_in = _extract_incoming_from_dir(tmp)
         elif os.path.isfile(src) and src.lower().endswith(".json"):
             d = _read_json_file(src) or {}
             annto_in = d.get("vehicles") if isinstance(d.get("vehicles"), dict) else {}
-            hengan_in = d.get("rows") if isinstance(d.get("rows"), dict) else {}
+            is_kk = "konka" in os.path.normcase(src)
+            hengan_in = d.get("rows") if (isinstance(d.get("rows"), dict) and not is_kk) else {}
+            konka_in = d.get("rows") if (isinstance(d.get("rows"), dict) and is_kk) else {}
             df_in = d.get("units") if isinstance(d.get("units"), dict) else {}
             cr_in = []
         elif os.path.isdir(src):
-            annto_in, hengan_in, df_in, cr_in = _extract_incoming_from_dir(src)
+            annto_in, hengan_in, konka_in, df_in, cr_in = _extract_incoming_from_dir(src)
         else:
             raise ValueError("不支持的导入格式：请选择 .cache 目录、sent_history.json 或迁移 .zip 包")
 
         db = ledger or LedgerDB(cdir)
         an_hist_path = os.path.join(cdir, "sent_history.json")
         hg_hist_path = os.path.join(cdir, "hengan", "history.json")
+        kk_hist_path = os.path.join(cdir, "konka", "sent_history.json")
         df_path = os.path.join(cdir, "driver_plate_fix.json")
 
         cur_annto = db.load_namespace("annto", mirror_json_path=an_hist_path, mirror_root_key="vehicles")
         cur_hengan = db.load_namespace("hengan", mirror_json_path=hg_hist_path, mirror_root_key="rows")
+        cur_konka = db.load_namespace("konka", mirror_json_path=kk_hist_path, mirror_root_key="rows")
         cur_df = (_read_json_file(df_path) or {}).get("units") or {}
 
         merged_an, an_add, an_upd = _merge_dict_records(cur_annto, annto_in)
         merged_hg, hg_add, hg_upd = _merge_dict_records(cur_hengan, hengan_in)
+        merged_kk, kk_add, kk_upd = _merge_dict_records(cur_konka, konka_in)
         merged_df, df_add, df_upd = _merge_dict_records(cur_df, df_in)
 
         summary = {
@@ -246,11 +261,12 @@ def import_history_source(source_path, data_dir=None, ledger=None, dry_run=False
             "source": src,
             "annto": {"incoming": len(annto_in), "added": an_add, "updated": an_upd, "totalAfter": len(merged_an)},
             "hengan": {"incoming": len(hengan_in), "added": hg_add, "updated": hg_upd, "totalAfter": len(merged_hg)},
+            "konka": {"incoming": len(konka_in), "added": kk_add, "updated": kk_upd, "totalAfter": len(merged_kk)},
             "driverFix": {"incoming": len(df_in), "added": df_add, "updated": df_upd, "totalAfter": len(merged_df)},
             "customRules": {"incoming": len(cr_in)},
         }
         if dry_run:
-            summary["message"] = "预检完成：将新增安得 %d 条、恒安 %d 条、司机固定车号 %d 条记录" % (an_add, hg_add, df_add)
+            summary["message"] = "预检完成：将新增安得 %d 条、恒安 %d 条、敏思达 %d 条、司机固定车号 %d 条记录" % (an_add, hg_add, kk_add, df_add)
             return summary
 
         # 导入前先做一次安全备份
@@ -259,6 +275,8 @@ def import_history_source(source_path, data_dir=None, ledger=None, dry_run=False
             db.save_namespace("annto", merged_an, mirror_json_path=an_hist_path, mirror_root_key="vehicles", backup=False)
         if hengan_in:
             db.save_namespace("hengan", merged_hg, mirror_json_path=hg_hist_path, mirror_root_key="rows", backup=False)
+        if konka_in:
+            db.save_namespace("konka", merged_kk, mirror_json_path=kk_hist_path, mirror_root_key="rows", backup=False)
         if df_in:
             os.makedirs(os.path.dirname(df_path), exist_ok=True)
             tmp_df = df_path + ".tmp"

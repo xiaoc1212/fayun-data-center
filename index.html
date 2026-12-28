@@ -11,22 +11,37 @@
 <div class="app">
 
 <nav class="nav" aria-label="主导航">
-  <div class="brand">发运数据中心</div>
-  <div class="sec">数据平台</div>
-  <button class="nv site" data-a="go" data-v="annto"><span>安得<small>数字化运营平台<br>el.annto.com</small></span><span class="pill warn" id="pillAnnto" hidden></span></button>
-  <button class="nv site" data-a="go" data-v="hengan"><span>恒安<small>恒快发<br>hkf.hengan.com</small></span><span class="pill warn" id="pillHengan" hidden></span></button>
-  <button class="nv site" data-a="go" data-v="konka"><span>敏思达<small>康佳 / 新飞<br>tms.konka.com</small></span><span class="pill warn" id="pillKonka" hidden></span></button>
-  <div class="sec">发群与任务</div>
-  <button class="nv" data-a="go" data-v="groups">分群与模拟</button>
-  <button class="nv" data-a="go" data-v="tasks">自动任务</button>
-  <button class="nv" data-a="go" data-v="records">操作记录</button>
-  <div class="sec">配置与维护</div>
-  <button class="nv" data-a="go" data-v="accounts"><span>账号管理</span><span class="pill warn" id="pillAccounts" hidden></span></button>
-  <button class="nv" data-a="go" data-v="alias">仓库简称</button>
-  <button class="nv" data-a="go" data-v="policy">业务规则</button>
-  <button class="nv" data-a="go" data-v="bot">机器人与口令</button>
-  <button class="nv" data-a="go" data-v="init">首次接管</button>
-  <button class="nv" data-a="go" data-v="data">备份与迁移</button>
+  <div class="brand">
+    <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 3 7.5 12 12l9-4.5Z"/><path d="M3 12.5 12 17l9-4.5"/><path d="M3 17.5 12 22l9-4.5"/></svg></span>
+    <span class="brand-txt"><b>发运数据中心</b><small>三平台调度工作台</small></span>
+  </div>
+  <div class="sec first"><span>数据平台</span></div>
+  <button class="nv site p-annto" data-a="go" data-v="annto">
+    <span class="site-hd"><span class="site-dot" aria-hidden="true"></span><b>安得</b><span class="pill warn" id="pillAnnto" hidden></span></span>
+    <span class="site-sub">数字化运营平台</span>
+    <span class="site-url">el.annto.com</span>
+  </button>
+  <button class="nv site p-hengan" data-a="go" data-v="hengan">
+    <span class="site-hd"><span class="site-dot" aria-hidden="true"></span><b>恒安</b><span class="pill warn" id="pillHengan" hidden></span></span>
+    <span class="site-sub">恒快发</span>
+    <span class="site-url">hkf.hengan.com</span>
+  </button>
+  <button class="nv site p-konka" data-a="go" data-v="konka">
+    <span class="site-hd"><span class="site-dot" aria-hidden="true"></span><b>敏思达</b><span class="pill warn" id="pillKonka" hidden></span></span>
+    <span class="site-sub">康佳 / 新飞</span>
+    <span class="site-url">tms.konka.com</span>
+  </button>
+  <div class="sec"><span>发群与任务</span></div>
+  <button class="nv" data-a="go" data-v="groups"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4"/><path d="m15.4 6.5-6.8 4"/></svg><span class="nv-lbl">分群与模拟</span></button>
+  <button class="nv" data-a="go" data-v="tasks"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg><span class="nv-lbl">自动任务</span></button>
+  <button class="nv" data-a="go" data-v="records"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h5"/></svg><span class="nv-lbl">操作记录</span></button>
+  <div class="sec"><span>配置与维护</span></div>
+  <button class="nv" data-a="go" data-v="accounts"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg><span class="nv-lbl">账号管理</span><span class="pill warn" id="pillAccounts" hidden></span></button>
+  <button class="nv" data-a="go" data-v="alias"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><circle cx="7" cy="7" r="1.5"/></svg><span class="nv-lbl">仓库简称</span></button>
+  <button class="nv" data-a="go" data-v="policy"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg><span class="nv-lbl">业务规则</span></button>
+  <button class="nv" data-a="go" data-v="bot"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="8" width="18" height="12" rx="3"/><path d="M12 8V4"/><circle cx="12" cy="3" r="1"/><circle cx="9" cy="14" r="1"/><circle cx="15" cy="14" r="1"/></svg><span class="nv-lbl">机器人与口令</span></button>
+  <button class="nv" data-a="go" data-v="init"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><path d="M4 22v-7"/></svg><span class="nv-lbl">首次接管</span></button>
+  <button class="nv" data-a="go" data-v="data"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14c0 1.66 4.03 3 9 3s9-1.34 9-3V5"/><path d="M3 12c0 1.66 4.03 3 9 3s9-1.34 9-3"/></svg><span class="nv-lbl">备份与迁移</span></button>
   <div class="mode" id="modeBox" hidden></div>
 </nav>
 

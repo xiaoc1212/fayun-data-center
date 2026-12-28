@@ -48,7 +48,8 @@
       case "departed": return u.manualDeparted ? "人工确认" : "只可预览";
       case "before14": return u.refetch ? "请重新获取" : "到点后再看";
       default: return { unverified: "等下一轮再查", mixed: "先核对再发", repost: "发后改过车牌", uncertain: "去群里核对", stale: "请重新获取",
-        corrupt: "记录读不出来", pending: "只可导出", confirm: "要人工确认", unmatched: "请重新获取", departure: "还没离场", wait22: "无司机未发车", expired: "无司机未发车" }[u.code] || u.reason || "";
+        corrupt: "记录读不出来", pending: "只可导出", confirm: "要人工确认", unmatched: "请重新获取", departure: "还没离场", wait22: "无司机未发车", expired: "无司机未发车",
+        signed: "已签收不补发" }[u.code] || u.reason || "";
     }
   }
 
@@ -146,7 +147,7 @@
   function unfolded(u, fold) {
     if (fold.one && fold.one[u.id] != null) return fold.one[u.id];
     if (fold.all != null) return fold.all;
-    return ["ready", "sent", "repost", "departed"].indexOf(u.code) < 0;
+    return ["ready", "sent", "repost", "departed", "signed"].indexOf(u.code) < 0;
   }
 
   // 重新获取后：原文没变就保留手改，原文变了就收起来提示重新核对，不直接套用
@@ -227,7 +228,7 @@
   function sitePool(platform, units, metaSites, excelOnlySites) {
     if (!platform || platform === "*") {
       var merged = [], seenAll = {};
-      ["annto", "hengan"].forEach(function (p) {
+      ["annto", "hengan", "konka"].forEach(function (p) {
         sitePool(p, units, metaSites, excelOnlySites).forEach(function (item) {
           if (!seenAll[item.key]) { seenAll[item.key] = 1; merged.push(item); }
         });
@@ -255,7 +256,9 @@
     }
     (BASE_SITES[platform] || []).forEach(function (x) { pushRaw(x, false); });
     (units || []).forEach(function (u) {
-      if (u && u.platform === platform && u.site) pushRaw(u.site, true);
+      if (!u || u.platform !== platform || u.page === "plan") return;
+      var s = platform === "konka" ? u.routeSite : (u.routeSite || u.site);
+      if (s) pushRaw(s, true);
     });
     if (platform === "annto") (metaSites || []).forEach(function (s) { pushRaw(s, true); });
     return out;
@@ -349,7 +352,7 @@
     });
     var unmatched = [];
     (units || []).forEach(function (u) {
-      var hit = matchRoute(routes, u.platform, u.site);
+      var hit = matchRoute(routes, u.platform, u.routeSite || u.site);
       var text = (drafts && drafts[u.id] && drafts[u.id].text) || u.message || "";
       var bucket = (u.code === "ready" || u.code === "repost") ? "ready" : (u.code === "sent" ? "sent" : "held");
       var entry = { unit: u, via: hit ? hit.via : "none", text: text, bucket: bucket };

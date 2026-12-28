@@ -112,6 +112,9 @@ print("MIGRATION_VERIFIED_OK")
         db_b.save_namespace("annto", {"P|CP55001": {"sentAt": "2026-12-25 08:00:00", "plate": "皖B55001"}},
                             mirror_json_path=os.path.join(data_b, ".cache", "sent_history.json"),
                             mirror_root_key="vehicles")
+        db_b.save_namespace("konka", {"konka|K55001": {"sentAt": "2026-12-25 09:00:00", "plate": "皖M55001"}},
+                            mirror_json_path=os.path.join(data_b, ".cache", "konka", "sent_history.json"),
+                            mirror_root_key="rows")
         db_b.save_custom_rule({"name": "迁移测试仓", "city": "合肥", "any_kw": "迁移路88号"})
 
         # 2) 打包迁移 zip，校验绝不包含任何凭证文件
@@ -122,6 +125,7 @@ print("MIGRATION_VERIFIED_OK")
             names = set(zf.namelist())
             self.assertIn("ledger.db", names)
             self.assertIn("sent_history.json", names)
+            self.assertIn("konka/sent_history.json", names)
             for forbidden in ("cookies.json", "accounts.json", "config.json", "konka_accounts.json"):
                 self.assertNotIn(forbidden, names)
 
@@ -130,9 +134,11 @@ print("MIGRATION_VERIFIED_OK")
         imp = ledger_migration.import_history_source(zip_path, data_dir=data_c, dry_run=False)
         self.assertTrue(imp["ok"])
         self.assertEqual(imp["annto"]["added"], 1)
+        self.assertEqual(imp["konka"]["added"], 1)
         self.assertEqual(imp["customRules"]["added"], 1)
         db_c = ledger_db.LedgerDB(os.path.join(data_c, ".cache"))
         self.assertIn("P|CP55001", db_c.load_namespace("annto"))
+        self.assertIn("konka|K55001", db_c.load_namespace("konka"))
         self.assertEqual(db_c.list_custom_rules()[0]["name"], "迁移测试仓")
 
 

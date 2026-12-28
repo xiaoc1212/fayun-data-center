@@ -148,21 +148,19 @@ class WorkbenchSafetyTests(unittest.TestCase):
         server.annotate_rows(st)
         server.persist_state(st)
 
-        # 1) 发送前核对：自动剔除康佳，标红扣留车，保留手改文案
+        # 1) 发送前核对：标红扣留车，保留手改文案
         k1 = st["summaryRows"][0]["_key"]
         k2 = st["summaryRows"][1]["_key"]
         code, pv = workbench_api.build_send_preview(server, {
             "items": [
                 {"platform": "annto", "key": k1},
                 {"platform": "annto", "key": k2},
-                {"platform": "konka", "key": "konka|K1"},
             ],
             "customMessages": {"annto::" + k1: "自定义核对文案\n测试通过"},
         })
         self.assertEqual(code, 200)
         self.assertEqual(pv["summary"]["totalMessages"], 2)
         self.assertEqual(pv["summary"]["heldCount"], 1)
-        self.assertEqual(pv["summary"]["skippedKonka"], 1)
         cards = [c for g in pv["groups"] for c in g["cards"]]
         c1 = next(c for c in cards if c["primaryKey"] == k1)
         self.assertTrue(c1["edited"])

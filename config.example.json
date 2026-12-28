@@ -61,6 +61,15 @@
         ],
         "chatId": "",
         "isDefault": false
+      },
+      {
+        "groupName": "敏思达测试",
+        "platform": "konka",
+        "sites": [
+          "*"
+        ],
+        "chatId": "",
+        "isDefault": false
       }
     ],
     "knownGroups": {}

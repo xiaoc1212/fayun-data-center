@@ -20,7 +20,7 @@ DAY = "2030-01-10"
 
 def car(no, created, done="", plate="皖A00001", driver="甲", qty=40, state="212007", **extra):
     return TK.transport(no, created, done, planned=qty, state=state, licensePlate=plate, driverName=driver, mobilePhone=extra.pop("phone", "10000000000"),
-                        tranStateName="运输中" if done else "待提货", deliWarehouseName="测试仓", totalVolume=qty / 2, totalWeight=qty * 80, **extra)
+                        tranStateName=extra.pop("tranStateName", "运输中" if done else "待提货"), deliWarehouseName="测试仓", totalVolume=qty / 2, totalWeight=qty * 80, **extra)
 
 
 def bill(no, alloc, city="甲市", qty=40, code="212007", **extra):
@@ -39,9 +39,26 @@ def line(alloc, bill_no, qty, loaded=None, at="2030-01-10 07:00:00", state="已�
 class Board(TK.Fixture):
     def setUp(self):
         super().setUp()
-        p = mock.patch.object(KC, "CONFIRM_PATH", os.path.join(self.dir, "departed.json"))
-        p.start()
-        self.addCleanup(p.stop)
+        import ledger_db
+        self.ledger = ledger_db.LedgerDB(self.dir)
+        self.hist_path = os.path.join(self.dir, "sent_history.json")
+        self.sent_msgs = []
+        self.personal_msgs = []
+        for p in (
+            mock.patch.object(KC, "CONFIRM_PATH", os.path.join(self.dir, "departed.json")),
+            mock.patch.object(KC, "HISTORY_PATH", self.hist_path),
+            mock.patch.object(KC, "LEDGER", self.ledger),
+            mock.patch.object(KC, "SEND_INTERVAL", 0),
+            mock.patch.object(S, "LEDGER", self.ledger),
+            mock.patch.object(S, "local_export_dir", return_value=self.dir),
+            mock.patch.dict(KC._CALLBACKS, {
+                "send_one": lambda md, u=None: self.sent_msgs.append((md, u)),
+                "send_personal": lambda md, target: (self.personal_msgs.append((md, target)), target)[1],
+                "export_dir": lambda: os.path.join(self.dir, "康佳新飞"),
+            }),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
 
     def one(self, konka, xinfei, **kw):
         """各放一张配载单，每张一张运单一个订单行，返回发运记录。"""
@@ -61,12 +78,12 @@ class Merge(Board):
     K = car("K1", "2030-01-09 13:00:00", "2030-01-10 16:00:00")
 
     def test_one_truck_from_two_accounts(self):
-        """新飞没有发车时间，跟着同车的康佳单算已发车，数量合计。"""
+        """新飞没有发车时间，跟着同车的康佳单算已发车、可发，数量合计，归入默认敏思达群。"""
         u, = self.one(self.K, car("X1", "2030-01-09 13:07:00", qty=10, phone="10000000001"))
-        self.assertEqual((u["code"], u["label"], u["account"], u["time"], u["amount"]), ("departed", "已发车", KU.MIXED, "2030-01-10 16:00:00", "全部实装"))
+        self.assertEqual((u["code"], u["label"], u["account"], u["time"], u["amount"]), ("ready", "可发", KU.MIXED, "2030-01-10 16:00:00", "全部实装"))
         self.assertEqual((u["keys"], u["qty"], u["volume"], u["gross"]), (["konka|K1", "xinfei|X1"], 50, 25, 4.0))
         self.assertEqual((u["readyCount"], u["totalCount"], [(n["cp"], n["account"]) for n in u["lines"]]), (2, 2, [("W1", "康佳"), ("W2", "新飞")]))
-        self.assertEqual((u["canSend"], u["defaultChecked"], u["group"]["name"]), (False, False, "群待定"))
+        self.assertEqual((u["canSend"], u["defaultChecked"], u["routeSite"], u["group"]["name"]), (True, True, "康佳", "敏思达测试"))
         self.assertIn("康佳 40台 20方\n新飞 10台 5方\n合计 25方", u["message"])
         self.assertEqual(self.check(u, "kk-merge")["state"], "ok")
 
@@ -122,10 +139,10 @@ class Merge(Board):
     def test_xinfei_only_truck_waits_for_a_person(self):
         self.login("konka")
         u, = self.one(None, car("X1", "2030-01-10 06:00:00", qty=10))
-        self.assertEqual((u["code"], u["label"], u["time"], u["message"], u["readyCount"]), ("confirm", "待确认发车", "", "", 0))
+        self.assertEqual((u["code"], u["label"], u["time"], u["message"], u["readyCount"], u["routeSite"]), ("confirm", "待确认发车", "", "", 0, "新飞"))
         self.assertEqual(KC.handle_post("confirm", {"key": "xinfei|X1"})[0], 200)
-        u, = self.units("records")             # 过几天才补确认，也还在原来的日期里
-        self.assertEqual((u["code"], u["manualDeparted"], u["time"][:10], u["readyCount"]), ("departed", True, KC.KA.today(), 1))
+        u, = self.units("records")             # 过几天才补确认，也还在原来的日期里，变成可发
+        self.assertEqual((u["code"], u["manualDeparted"], u["canSend"], u["time"][:10], u["readyCount"]), ("ready", True, True, KC.KA.today(), 1))
         self.assertEqual(KC.handle_post("confirm", {"key": "xinfei|X1"})[0], 409)      # 已经确认过，不能重复点
         self.assertEqual(KC.handle_post("confirm", {"key": "xinfei|X1", "departed": False})[0], 200)
         self.assertEqual(self.units("records")[0]["code"], "confirm")
@@ -285,11 +302,189 @@ class Export(Board):
         self.assertEqual(W.handle_post(S, "export-selected", {"platform": "konka", "keys": u["keys"], "revision": KC.read_state()["revision"]})[0], 400)
 
 
-class Safety(Board):
-    def test_no_sending_and_old_results_are_ignored(self):
+class Sending(Board):
+    """敏思达分群、已签收不补发、预览核对、真实群发、去重账本、超时不明、个人发送和首次接管。"""
+
+    def test_signed_truck_is_not_backfilled_and_cannot_send(self):
+        signed_k = car("K1", "2030-01-09 13:00:00", "2030-01-10 16:00:00", tranStateName="已签收")
+        u, = self.one(signed_k, car("X1", "2030-01-09 13:07:00", qty=10))
+        self.assertEqual((u["code"], u["label"], u["canSend"], u["defaultChecked"]), ("signed", "不补发", False, False))
+        self.assertEqual(self.check(u, "kk-signed")["state"], "no")
+        code, body = W.handle_post(S, "send-preview", {
+            "revision": KC.read_state()["revision"],
+            "items": [{"platform": "konka", "key": k} for k in u["keys"]],
+        })
+        self.assertEqual(code, 409, body)
+
+    def test_already_sent_signed_truck_stays_sent(self):
+        with KC.HISTORY_LOCK:
+            h = KC.load_history()
+            KC.mark_unit_sent(h, ["konka|K1", "xinfei|X1"], "2030-01-10 17:00:00")
+            KC._save_history(h)
+        signed_k = car("K1", "2030-01-09 13:00:00", "2030-01-10 16:00:00", tranStateName="已签收")
+        u, = self.one(signed_k, car("X1", "2030-01-09 13:07:00", qty=10))
+        self.assertEqual((u["code"], u["label"], u["canSend"], u["ack"]), ("sent", "已发送", True, "resend"))
+
+    def test_send_preview_confirm_dedupe_and_excel_archive(self):
         u, = self.one(Merge.K, car("X1", "2030-01-09 13:07:00", qty=10))
-        code, body = W.handle_post(S, "send-preview", {"items": [{"platform": "konka", "key": u["keys"][0]}]})
-        self.assertFalse(body.get("groups"))
+        rev = KC.read_state()["revision"]
+        code, pv = W.handle_post(S, "send-preview", {
+            "revision": rev,
+            "items": [{"platform": "konka", "key": k} for k in u["keys"]],
+            "customMessages": {"konka::konka|K1": "手改敏思达文案\n测试通过"},
+        })
+        self.assertEqual(code, 200, pv)
+        self.assertEqual(pv["summary"]["totalMessages"], 1)
+        self.assertEqual(pv["groups"][0]["groupName"], "敏思达测试")
+        card = pv["groups"][0]["cards"][0]
+        self.assertEqual((card["platform"], card["keys"], card["isResend"]), ("konka", ["konka|K1", "xinfei|X1"], False))
+        self.assertIn("手改敏思达文案", card["text"])
+
+        # 测试模式下 HTTP 入口仍锁死真实发送
+        confirm_body = {
+            "revision": rev,
+            "ack": False,
+            "items": [{
+                "platform": "konka", "keys": card["keys"], "primaryKey": card["primaryKey"],
+                "text": card["text"], "chatId": pv["groups"][0]["chatId"], "isResend": False,
+            }],
+        }
+        self.assertEqual(W.handle_post(S, "send-confirm", confirm_body)[0], 403)
+        self.assertEqual(self.sent_msgs, [])
+
+        # 正式发送链路（execute_send_confirm）验证整车群发、去重账本与 Excel 归档
+        code, res = W.execute_send_confirm(S, confirm_body)
+        self.assertEqual(code, 200, res)
+        self.assertEqual(len(self.sent_msgs), 1)
+        self.assertIn("手改敏思达文案", self.sent_msgs[0][0])
+        # 两张配载单都已进账本，再看变为已发送，且已生成 Excel 归档
+        u2, = self.units("records")
+        self.assertEqual((u2["code"], u2["label"], u2["defaultChecked"], u2["ack"]), ("sent", "已发送", False, "resend"))
+        self.assertEqual(self.check(u2, "kk-dedupe")["state"], "warn")
+        exports = [e for e in self.ledger.list_exports(limit=10) if e["platform"] == "konka"]
+        self.assertEqual(len(exports), 1)
+        self.assertTrue(os.path.isfile(exports[0]["file_path"]))
+        # 重发不勾选 ack 会被拦截
+        code_no_ack, _ = W.execute_send_confirm(S, {
+            "revision": rev,
+            "ack": False,
+            "items": [{
+                "platform": "konka", "keys": card["keys"], "primaryKey": card["primaryKey"],
+                "text": card["text"], "chatId": pv["groups"][0]["chatId"], "isResend": True,
+            }],
+        })
+        self.assertEqual(code_no_ack, 409)
+
+    def test_mixed_old_and_new_orders_require_manual_ack(self):
+        with KC.HISTORY_LOCK:
+            h = KC.load_history()
+            KC.mark_unit_sent(h, ["konka|K1"], "2030-01-10 17:00:00")
+            KC._save_history(h)
+        u, = self.one(Merge.K, car("X1", "2030-01-09 13:07:00", qty=10))
+        self.assertEqual((u["code"], u["label"], u["hasSent"], u["defaultChecked"], u["ack"]), ("mixed", "新旧单混装", True, False, "resend"))
+        self.assertEqual(self.check(u, "kk-dedupe")["state"], "no")
+        code, pv = W.handle_post(S, "send-preview", {
+            "revision": KC.read_state()["revision"],
+            "items": [{"platform": "konka", "key": k} for k in u["keys"]],
+        })
+        self.assertEqual(code, 200, pv)
+        self.assertTrue(pv["groups"][0]["cards"][0]["isResend"])
+
+    def test_timeout_marks_uncertain_and_resolve_uncertain_works(self):
+        u, = self.one(Merge.K, car("X1", "2030-01-09 13:07:00", qty=10))
+        rev = KC.read_state()["revision"]
+        def fail_timeout(md, unit=None):
+            raise TimeoutError("等待企业微信回执超时")
+        with mock.patch.dict(KC._CALLBACKS, {"send_one": fail_timeout}):
+            code, res = W.execute_send_confirm(S, {
+                "revision": rev,
+                "ack": False,
+                "items": [{
+                    "platform": "konka", "keys": u["keys"], "primaryKey": u["keys"][0],
+                    "text": u["message"], "chatId": "", "isResend": False,
+                }],
+            })
+        self.assertEqual(code, 400)
+        u_unk, = self.units("records")
+        self.assertEqual((u_unk["code"], u_unk["label"], u_unk["canSend"]), ("uncertain", "结果不明", False))
+        # 放回可发
+        code, _ = W.handle_post(S, "ledger/resolve-uncertain", {"action": "allow_retry", "platform": "konka", "key": u["keys"][0]})
+        self.assertEqual(code, 200)
+        self.assertEqual(self.units("records")[0]["code"], "ready")
+        # 再次记为不明并人工标为已发 -> 整车两张单都标为已发送
+        self.ledger.record_send_attempt("konka", u["keys"][0], "uncertain", plate=u["plate"], group_name="敏思达测试")
+        code, _ = W.handle_post(S, "ledger/resolve-uncertain", {"action": "mark_sent", "platform": "konka", "key": u["keys"][0]})
+        self.assertEqual(code, 200)
+        self.assertEqual(self.units("records")[0]["code"], "sent")
+
+    def test_personal_send_does_not_mark_sent_or_export(self):
+        u, = self.one(Merge.K, car("X1", "2030-01-09 13:07:00", qty=10))
+        rev = KC.read_state()["revision"]
+        code, res = W.execute_send_confirm(S, {
+            "revision": rev,
+            "personal": True,
+            "personalTarget": "u_demo",
+            "items": [{
+                "platform": "konka", "keys": u["keys"], "primaryKey": u["keys"][0],
+                "text": "个人测试文案", "chatId": "", "isResend": False,
+            }],
+        })
+        self.assertEqual(code, 200, res)
+        self.assertEqual(self.personal_msgs, [("个人测试文案", "u_demo")])
+        self.assertEqual(self.units("records")[0]["code"], "ready")
+        self.assertEqual([e for e in self.ledger.list_exports(limit=10) if e["platform"] == "konka"], [])
+
+    def test_baseline_init_marks_only_ready_konka_trucks(self):
+        self.login("konka", [
+            Merge.K,
+            car("K2", "2030-01-09 12:00:00", "2030-01-10 12:00:00", plate="皖A00002", tranStateName="已签收"),
+            car("K3", "2030-01-10 08:00:00", "", plate="皖A00003"),
+        ], [bill("W1", "K1"), bill("W2", "K2"), bill("W3", "K3")], [line("K1", "W1", 40), line("K2", "W2", 40), line("K3", "W3", 40)])
+        self.login("xinfei")
+        self.query()
+        code, res = W.handle_post(S, "ledger/baseline-init", {"platforms": ["konka"]})
+        self.assertEqual(code, 200, res)
+        self.assertEqual(res["markedKonka"], 1)
+        self.assertEqual(self.sent_msgs, [])
+        by_no = {u["orderNos"][0]: u["code"] for u in self.units("records")}
+        self.assertEqual(by_no, {"K1": "sent", "K2": "signed", "K3": "departure"})
+
+    def test_incomplete_konka_query_blocks_send_preview(self):
+        u, = self.one(Merge.K, car("X1", "2030-01-09 13:07:00", qty=10))
+        self.site.expired.add("tok-xinfei")
+        self.query()
+        code, body = W.handle_post(S, "send-preview", {
+            "revision": KC.read_state()["revision"],
+            "items": [{"platform": "konka", "key": k} for k in u["keys"]],
+        })
+        self.assertEqual(code, 409, body)
+
+    def test_annto_scheduled_empty_notice_skips_konka_group(self):
+        sent = []
+        fake_svc = mock.Mock()
+        fake_svc.status.return_value = {"state": "connected"}
+        fake_svc.call.side_effect = lambda fn, timeout=25: fn(mock.Mock(
+            send_markdown=lambda chat, text: sent.append((chat, text))
+        ))
+        cfg_routes = [
+            {"groupName": "无锡测试", "platform": "annto", "sites": ["无锡"], "chatId": "c-wuxi", "isDefault": True},
+            {"groupName": "敏思达测试", "platform": "konka", "sites": ["*"], "chatId": "c-konka", "isDefault": False},
+        ]
+        today = datetime.date.today()
+        with mock.patch.object(S, "SERVICE", fake_svc), \
+                mock.patch.object(S, "get_routes", return_value=cfg_routes), \
+                mock.patch.object(S, "routes_active", return_value=True), \
+                mock.patch.object(S, "BOT_SEND_INTERVAL", 0):
+            S._dispatch_scheduled_empty_notices(today, today, {"range": "today"}, {"ok": True, "sent": 0}, {"dataComplete": True})
+        self.assertEqual([c for c, _ in sent], ["c-wuxi"])
+
+
+class Safety(Board):
+    def test_old_results_are_ignored_and_half_truck_preview_is_rejected(self):
+        u, = self.one(Merge.K, car("X1", "2030-01-09 13:07:00", qty=10))
+        # 只勾同车一半配载单会被拒绝，避免拆散康佳+新飞混装车
+        code, _ = W.handle_post(S, "send-preview", {"revision": KC.read_state()["revision"], "items": [{"platform": "konka", "key": u["keys"][0]}]})
+        self.assertEqual(code, 409)
         with open(KC.STATE_PATH, "w", encoding="utf-8") as f:
             json.dump({"ok": True, "rows": [{"_key": "konka|旧", "_account": "konka"}]}, f)
         self.assertEqual(W.build_overview(S)["units"]["konka"], [])

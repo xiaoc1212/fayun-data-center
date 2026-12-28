@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""敏思达（康佳 / 新飞）：取数、整理和页面接口。只读，没有任何发送功能。
+"""敏思达（康佳 / 新飞）：取数、整理、去重发送、Excel 归档和页面接口。
 
 两个账号各取各的，存下来的每一行仍是一个账号的一张配载单；康佳和新飞同车的合并、
 待发计划按目的地整理都在 konka_units.py 里做，这样单独更新一个账号也不会拆散同一车。
@@ -12,17 +12,22 @@ import datetime
 import json
 import os
 import re
+import tempfile
 import threading
+import time
 
 import runtime_env
+import excel_exporter
 import konka_accounts as KA
 import konka_units
+from ledger_db import LedgerCorruptError
 from query_scope import merge_scopes
 
 BASE_DIR = runtime_env.BASE_DIR
 STATE_PATH = os.path.join(runtime_env.CACHE_DIR, "konka", "state.json")
-
+HISTORY_PATH = os.path.join(runtime_env.CACHE_DIR, "konka", "sent_history.json")
 CONFIRM_PATH = os.path.join(runtime_env.CACHE_DIR, "konka", "departed.json")   # 纯新飞车的人工确认发车
+SEND_INTERVAL = 3.0
 
 LOOKBACK_DAYS = 7      # 接口只能按创建时间查；见过创建约 4 天后才发车的单，所以往前多取 7 天再按归属日期筛
 MERGE_DAYS = 2         # 康佳可能比新飞晚一天建单，往后多取两天才能合成同一车
@@ -41,7 +46,69 @@ NO_CATEGORY = "未注明"
 
 QUERY_LOCK = threading.Lock()
 _CONFIRM_LOCK = threading.Lock()
+HISTORY_LOCK = threading.Lock()
+SEND_LOCK = threading.Lock()
+LEDGER = None
 _LOG = [lambda m: None]
+_CALLBACKS = {"send_one": None, "send_personal": None, "export_dir": None}
+
+
+def set_ledger(ledger):
+    global LEDGER
+    LEDGER = ledger
+
+
+def _is_timeout_error(exc):
+    if isinstance(exc, TimeoutError):
+        return True
+    s = str(exc or "").lower()
+    return ("timeout" in s) or ("timed out" in s) or ("超时" in s)
+
+
+def load_history():
+    if LEDGER is not None:
+        rows = LEDGER.load_namespace("konka", mirror_json_path=HISTORY_PATH, mirror_root_key="rows")
+        return {"rows": rows, "updatedAt": ""}
+    if not os.path.exists(HISTORY_PATH):
+        return {"rows": {}, "updatedAt": ""}
+    try:
+        with open(HISTORY_PATH, "r", encoding="utf-8") as f:
+            hist = json.load(f) or {}
+    except Exception as exc:
+        raise LedgerCorruptError("敏思达发送记录文件已损坏：%s" % exc)
+    if not isinstance(hist, dict) or not isinstance(hist.get("rows"), dict):
+        raise LedgerCorruptError("敏思达发送记录文件格式异常")
+    return hist
+
+
+def _save_history(hist):
+    hist["updatedAt"] = KA.now_str()
+    if LEDGER is not None:
+        LEDGER.save_namespace("konka", hist.get("rows") or {},
+                              mirror_json_path=HISTORY_PATH, mirror_root_key="rows",
+                              extra_json={"updatedAt": hist["updatedAt"]}, backup=True)
+        return
+    os.makedirs(os.path.dirname(HISTORY_PATH), exist_ok=True)
+    tmp = HISTORY_PATH + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(hist, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, HISTORY_PATH)
+
+
+def mark_unit_sent(hist, keys, when, extra=None):
+    rows = hist.setdefault("rows", {})
+    for k in keys or []:
+        if not k:
+            continue
+        cur = dict(rows.get(k) or {})
+        cur["sentAt"] = cur.get("sentAt") or when
+        cur["lastSentAt"] = when
+        cur["sendCount"] = int(cur.get("sendCount") or 0) + 1
+        if extra:
+            for ek, ev in extra.items():
+                if ev is not None:
+                    cur[ek] = ev
+        rows[k] = cur
 
 
 def clean(v):
@@ -331,8 +398,15 @@ def read_confirmed():
 
 def confirm_departed(key, on):
     state = read_state()
-    unit = next((u for u in konka_units.records(state, read_confirmed()) if u["keys"] == [key]), None)
-    if not unit or unit["code"] != ("confirm" if on else "departed") or (not on and not unit["manualDeparted"]):
+    hist = {}
+    try:
+        hist = load_history().get("rows") or {}
+    except Exception:
+        pass
+    unc = {u.get("unit_key") for u in LEDGER.list_uncertain_attempts("konka")} if LEDGER is not None else set()
+    unit = next((u for u in konka_units.records(state, read_confirmed(), history=hist, uncertain=unc) if u["keys"] == [key]), None)
+    ok_state = bool(unit) and ((unit["code"] == "confirm") if on else (unit["manualDeparted"] and unit["code"] in ("ready", "signed")))
+    if not ok_state:
         raise KA.KonkaError("这辆车的状态已经变了，请刷新后再确认")
     with _CONFIRM_LOCK:
         data = read_confirmed()
@@ -346,6 +420,163 @@ def confirm_departed(key, on):
             json.dump(data, f, ensure_ascii=False)
         os.replace(tmp, CONFIRM_PATH)
     return "已确认发车" if on else "已撤销确认"
+
+
+# ---------------- 群发 / 发给个人 / 归档 Excel ----------------
+
+def _export_dir():
+    fn = _CALLBACKS.get("export_dir")
+    if callable(fn):
+        d = fn()
+        if d:
+            return d
+    return os.path.join(runtime_env.EXPORT_DIR, "康佳新飞")
+
+
+def _select_units(state, keys, route_fn=None, hist_rows=None, uncertain=None):
+    all_units = konka_units.records(state, read_confirmed(), route=route_fn, history=hist_rows, uncertain=uncertain)
+    if keys is None:
+        return [u for u in all_units if u["code"] == "ready" and u["canSend"]]
+    want = [str(k).strip() for k in keys if str(k).strip()]
+    want_set = set(want)
+    chosen = [u for u in all_units if want_set & set(u["keys"])]
+    if not chosen or {k for u in chosen for k in u["keys"]} != want_set:
+        raise KA.KonkaError("部分车辆已变化或未选中整车，请刷新后重选")
+    if any(not u["canSend"] or u["stale"] for u in chosen):
+        raise KA.KonkaError("包含不可发送的敏思达车辆（未发车、已签收不补发或结果不明），请刷新后重选")
+    return chosen
+
+
+def deliver(state, keys=None, trigger="console", custom_messages=None, route_fn=None):
+    """发送敏思达发运记录到企业微信群。keys=None 发送全部可发新车；keys=[...] 按勾选整车发送。"""
+    if not SEND_LOCK.acquire(blocking=False):
+        return {"ok": False, "sent": 0, "message": "敏思达正在发送中，请稍后再试"}
+    try:
+        send_one = _CALLBACKS.get("send_one")
+        if not send_one:
+            return {"ok": False, "sent": 0, "message": "敏思达发送通道未就绪"}
+        try:
+            if LEDGER is not None:
+                LEDGER.ensure_writable([("konka", HISTORY_PATH, "rows")])
+            hist = load_history()
+        except Exception as exc:
+            return {"ok": False, "sent": 0, "ledgerCorrupt": True, "message": "已停止发送：%s" % exc}
+        unc = {u.get("unit_key") for u in LEDGER.list_uncertain_attempts("konka")} if LEDGER else set()
+        try:
+            targets = _select_units(state, keys, route_fn=route_fn, hist_rows=hist.get("rows"), uncertain=unc)
+        except KA.KonkaError as exc:
+            return {"ok": False, "sent": 0, "message": str(exc)}
+        if not targets:
+            return {"ok": True, "sent": 0, "skipped": True, "selectedKeys": [],
+                    "message": "没有可发送的敏思达发运记录"}
+        cm = custom_messages if isinstance(custom_messages, dict) else {}
+        sent_keys, sent_units, sent_count, failed = [], [], 0, ""
+        for u in targets:
+            pk = u["keys"][0]
+            edited = cm.get(pk) or cm.get("konka::" + pk)
+            md = edited.strip() if isinstance(edited, str) and edited.strip() else (u.get("message") or "")
+            aid = LEDGER.record_send_attempt("konka", pk, "sending", plate=u.get("plate") or "",
+                                             group_name=(u.get("group") or {}).get("name") or "",
+                                             message_preview=md) if LEDGER else 0
+            try:
+                send_one(md, u)
+            except Exception as exc:
+                is_to = _is_timeout_error(exc)
+                if LEDGER and aid:
+                    LEDGER.update_send_attempt(aid, "uncertain" if is_to else "failed", str(exc))
+                failed = str(exc) + ("（发送超时，结果不明，请对照企微群核对后再操作）" if is_to else "")
+                _LOG[0]("konka send failed %s %s: %s" % (u.get("plate"), pk, exc))
+                break
+            if LEDGER and aid:
+                LEDGER.update_send_attempt(aid, "sent")
+            when = KA.now_str()
+            with HISTORY_LOCK:
+                h2 = load_history()
+                mark_unit_sent(h2, u["keys"], when, {"plate": u.get("plate") or "", "driver": u.get("driver") or ""})
+                _save_history(h2)
+            sent_keys.extend(u["keys"])
+            sent_units.append(u)
+            sent_count += 1
+            if sent_count < len(targets) and SEND_INTERVAL > 0:
+                time.sleep(SEND_INTERVAL)
+        res = {
+            "ok": not failed,
+            "sent": sent_count,
+            "total": len(targets),
+            "selectedKeys": sent_keys,
+            "sentUnits": sent_units,
+            "message": ("已发送 %d 车敏思达发运记录到企业微信群" % sent_count) if not failed else
+                       ("已发送 %d/%d 车后中断：%s（已发送的已记录，稍后重试只补发剩余车辆）" % (sent_count, len(targets), failed)),
+        }
+        _LOG[0]("konka deliver trigger=%s sent=%d/%d failed=%s" % (trigger, sent_count, len(targets), failed))
+        return res
+    finally:
+        SEND_LOCK.release()
+
+
+def deliver_personal(units, target, trigger="console", custom_messages=None):
+    """把选定敏思达车辆发送到个人企业微信会话（不记已发送、不保存 Excel）。"""
+    send_personal = _CALLBACKS.get("send_personal")
+    units = list(units or [])
+    total = len(units)
+    if not send_personal:
+        return {"ok": False, "personal": True, "channel": "personal", "sent": 0, "total": total,
+                "target": target, "targetLabel": target, "message": "个人发送通道未就绪"}
+    cm = custom_messages if isinstance(custom_messages, dict) else {}
+    sent, failed, label = 0, "", ""
+    for u in units:
+        pk = u["keys"][0]
+        edited = cm.get(pk) or cm.get("konka::" + pk)
+        md = edited.strip() if isinstance(edited, str) and edited.strip() else (u.get("message") or "")
+        try:
+            lb = send_personal(md, target)
+            if lb:
+                label = str(lb)
+        except Exception as exc:
+            failed = str(exc)
+            _LOG[0]("konka personal send failed %s %s: %s" % (u.get("plate"), pk, exc))
+            break
+        sent += 1
+        if sent < total and SEND_INTERVAL > 0:
+            time.sleep(SEND_INTERVAL)
+    label = label or str(target or "")
+    ok = not failed and sent == total and total > 0
+    msg = ("已把 %d 车敏思达发运记录发送到个人（%s）；不改动已发送状态、不保存 Excel" % (total, label)) if ok else (
+          ("已发送 %d/%d 车到个人（%s），失败：%s" % (sent, total, label, failed)) if failed else "没有可发送的敏思达发运记录")
+    _LOG[0]("konka deliver personal trigger=%s sent=%d/%d target=%s failed=%s" % (trigger, sent, total, target, failed))
+    return {"ok": ok, "personal": True, "channel": "personal", "sent": sent, "total": total,
+            "target": str(target or ""), "targetLabel": label, "message": msg,
+            "selectedKeys": [k for u in units[:sent] for k in u["keys"]]}
+
+
+def push_save_after_send(state, res, route_fn=None):
+    """群发成功后，把本次实际发出的敏思达车辆归档保存一份本地 Excel 并登记到操作记录。"""
+    sent_units = res.get("sentUnits") or []
+    if not sent_units or int(res.get("sent") or 0) <= 0:
+        return None
+    directory = _export_dir()
+    os.makedirs(directory, exist_ok=True)
+    stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+    filename = "敏思达_发运记录_%s.xlsx" % stamp
+    path = os.path.join(directory, filename)
+    if os.path.exists(path):
+        filename = "敏思达_发运记录_%s_%d.xlsx" % (stamp, int(time.time() * 1000) % 1000)
+        path = os.path.join(directory, filename)
+    sheets = konka_units.record_sheets(sent_units)
+    fd, tmp = tempfile.mkstemp(dir=directory, suffix=".tmp")
+    os.close(fd)
+    try:
+        excel_exporter.write_sheets(tmp, sheets)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+    summary = "群发归档 %d 车 / %d 张运单" % (len(sent_units), len(sheets[1][2]))
+    if LEDGER is not None:
+        LEDGER.record_export("konka", path, "", len(sent_units), summary)
+    saved = {"ok": True, "path": path, "fileName": filename, "count": len(sent_units), "message": summary}
+    res["local"] = saved
+    return saved
 
 
 # ---------------- 页面接口 ----------------
@@ -386,5 +617,11 @@ def handle_post(sub, body):
         return 409, {"ok": False, "message": str(exc)}
 
 
-def start(log):
+def start(log, send_one=None, send_personal=None, export_dir=None):
     _LOG[0] = log
+    if send_one is not None:
+        _CALLBACKS["send_one"] = send_one
+    if send_personal is not None:
+        _CALLBACKS["send_personal"] = send_personal
+    if export_dir is not None:
+        _CALLBACKS["export_dir"] = export_dir
