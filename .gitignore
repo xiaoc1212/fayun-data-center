@@ -23,3 +23,7 @@ config.json.tmp
 pylibs/
 .venv/
 导出/
+
+# 前端依赖与开发缓存（构建产物 static/app/ 允许随包分发，客户机免装 Node）
+frontend/node_modules/
+frontend/.vite/

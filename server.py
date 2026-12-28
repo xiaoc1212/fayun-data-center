@@ -5566,13 +5566,13 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def _send_file(self, path, content_type, download_name=None):
+    def _send_file(self, path, content_type, download_name=None, cache_control="no-store"):
         with open(path, "rb") as f:
             data = f.read()
         self.send_response(200)
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "no-store")
+        self.send_header("Cache-Control", cache_control)
         if download_name:
             quoted = urllib.parse.quote(download_name)
             self.send_header("Content-Disposition", "attachment; filename=\"export\"; filename*=UTF-8''" + quoted)
@@ -5621,11 +5621,22 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json({"ok": False, "message": "仅允许本机访问操作台接口"}, 403)
             return
 
-        if path in ("/", "/index.html"):
+        if path in ("/", "/index.html", "/next", "/next/"):
+            app_index = os.path.join(BASE_DIR, "static", "app", "index.html")
+            if os.path.isfile(app_index):
+                self._send_file(app_index, "text/html; charset=utf-8")
+                return
             if not os.path.exists(INDEX_PATH):
                 self._send_json({"ok": False, "message": "index.html 不存在"}, 500)
                 return
             self._send_file(INDEX_PATH, "text/html; charset=utf-8")
+            return
+
+        if path in ("/classic", "/classic/"):
+            if os.path.exists(INDEX_PATH):
+                self._send_file(INDEX_PATH, "text/html; charset=utf-8")
+                return
+            self._send_json({"ok": False, "message": "经典对照页面不存在"}, 404)
             return
 
         if path == "/legacy":
@@ -5638,6 +5649,41 @@ class Handler(BaseHTTPRequestHandler):
 
         if path.startswith("/static/"):
             rel = urllib.parse.unquote(path[len("/static/"):])
+            mime_map = {
+                ".html": "text/html; charset=utf-8",
+                ".css": "text/css; charset=utf-8",
+                ".js": "application/javascript; charset=utf-8",
+                ".mjs": "application/javascript; charset=utf-8",
+                ".svg": "image/svg+xml",
+                ".png": "image/png",
+                ".jpg": "image/jpeg",
+                ".jpeg": "image/jpeg",
+                ".webp": "image/webp",
+                ".ico": "image/x-icon",
+                ".woff2": "font/woff2",
+                ".woff": "font/woff",
+                ".ttf": "font/ttf",
+                ".json": "application/json; charset=utf-8",
+                ".map": "application/json; charset=utf-8",
+            }
+            if rel.startswith("app/"):
+                sub = rel[len("app/"):]
+                if not sub or "\\" in sub or "\x00" in sub:
+                    self._send_json({"ok": False, "message": "非法静态资源路径"}, 400)
+                    return
+                app_root = os.path.realpath(os.path.join(BASE_DIR, "static", "app"))
+                fp = os.path.realpath(os.path.join(app_root, *sub.split("/")))
+                if not fp.startswith(app_root + os.sep):
+                    self._send_json({"ok": False, "message": "非法静态资源路径"}, 400)
+                    return
+                if not os.path.isfile(fp):
+                    self._send_json({"ok": False, "message": "资源不存在"}, 404)
+                    return
+                ext = os.path.splitext(fp)[1].lower()
+                ctype = mime_map.get(ext, "application/octet-stream")
+                cache = "public, max-age=31536000, immutable" if sub.startswith("assets/") else "no-store"
+                self._send_file(fp, ctype, cache_control=cache)
+                return
             safe = os.path.basename(rel)
             if safe != rel or not safe:
                 self._send_json({"ok": False, "message": "非法静态资源路径"}, 400)
@@ -5647,8 +5693,7 @@ class Handler(BaseHTTPRequestHandler):
                 self._send_json({"ok": False, "message": "资源不存在"}, 404)
                 return
             ext = os.path.splitext(safe)[1].lower()
-            ctype = {".css": "text/css; charset=utf-8", ".js": "application/javascript; charset=utf-8",
-                     ".svg": "image/svg+xml", ".png": "image/png"}.get(ext, "application/octet-stream")
+            ctype = mime_map.get(ext, "application/octet-stream")
             self._send_file(fp, ctype)
             return
 

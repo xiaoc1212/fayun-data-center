@@ -84,7 +84,7 @@ class RepoContent(unittest.TestCase):
         "企业微信群机器人密钥": re.compile(r"webhook/send\?key=[0-9a-f]{8}-"),
         "企业微信密钥已填写": re.compile(r'"(?:secret|botId|chatId)"\s*:\s*"[^"•]{8,}"'),
     }
-    SKIP_DIRS = {".git", ".cache", ".venv", "__pycache__", "pylibs", "导出", "profiles"}
+    SKIP_DIRS = {".git", ".cache", ".venv", "__pycache__", "pylibs", "导出", "profiles", "node_modules", ".vite"}
     LOCAL_ONLY = {"config.json", "accounts.json"}
 
     def test_no_private_content(self):
